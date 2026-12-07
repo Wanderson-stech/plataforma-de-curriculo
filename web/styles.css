@@ -430,3 +430,16 @@ dialog .dialog-error { color: #922f26; font-size: 13px; }
 .market-table th, .market-table td { width: auto; height: auto; padding: 9px 12px; vertical-align: top; }
 .market-table th:last-child, .market-table td:last-child { text-align: right; }
 @media (max-width: 1050px) { .market-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* Career assistant: reuse the existing Radar spacing and typography. */
+.career-assistant { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 22px; margin-bottom: 20px; }
+.career-assistant h2 { margin: 0 0 6px; font-size: 18px; }
+.career-assistant .hint { margin: 4px 0; }
+.career-assistant > .button { flex-shrink: 0; }
+.career-stats { display: flex; flex-wrap: wrap; gap: 10px 24px; margin: 16px 0 10px; }
+.career-stats span { display: flex; align-items: baseline; gap: 7px; font-size: 13px; }
+.career-stats strong { font-size: 22px; color: var(--brand); }
+.manual-ats { margin: 0 0 20px; }
+.manual-ats > summary { cursor: pointer; color: var(--brand); padding: 10px 0; font-size: 14px; font-weight: 550; }
+.manual-ats .resume-assistant { margin-bottom: 0; }
+@media (max-width: 760px) { .career-assistant { align-items: stretch; flex-direction: column; padding: 16px 14px; } .career-assistant > .button { align-self: flex-start; } }
