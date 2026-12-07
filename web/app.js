@@ -34,7 +34,13 @@ const normalized = text => String(text ?? '').normalize('NFD').replace(/\p{Diacr
 const commaList = value => String(value ?? '').split(',').map(item => item.trim()).filter(Boolean);
 const lineList = value => String(value ?? '').split(/\r?\n/).map(item => item.trim()).filter(Boolean);
 const byId = (items, id) => items.find(item => item.id === id);
-const findJob = id => byId(discovery.jobs, id) ?? byId(data.jobs, id);
+const findJob = id => {
+  const job=byId(discovery.jobs,id) ?? byId(data.jobs,id);
+  const stored=byId(data.jobs,id);
+  if (!job) return undefined;
+  const enriched=jobDetails.get(id)?.verified ? jobDetails.get(id) : stored?.descriptionVerified ? {description:stored.description,verified:true,truncated:stored.descriptionTruncated} : null;
+  return enriched ? {...job,description:enriched.description,descriptionVerified:true,descriptionTruncated:enriched.truncated} : job;
+};
 const jobUrl = id => '#vagas/' + encodeURIComponent(id);
 const newId = () => crypto.randomUUID();
 const pageSize = 5;
@@ -49,6 +55,8 @@ let aiViaGateway = false;
 let generatingResume = false;
 const resumeSuggestions = new Map();
 const resumeDescriptionDrafts = new Map();
+const jobDetails = new Map();
+const jobDetailPending = new Set();
 const resumeAnswerDrafts = new Map();
 let resumePromptDraft;
 let revision = 0;
@@ -203,7 +211,7 @@ function jobTable(jobs) {
 }
 
 function jobsByDate() {
-  const unique = new Map([...data.jobs, ...discovery.jobs].map(job => [job.id, job]));
+  const unique = new Map([...data.jobs, ...discovery.jobs].map(job => [job.id, findJob(job.id) ?? job]));
   return [...unique.values()].filter(job => !job.deadline || job.deadline >= Date.now())
     .sort((first, second) => second.date - first.date);
 }
@@ -293,7 +301,7 @@ function detail(job) {
     <article class="panel description">
       <h2>Sobre a oportunidade</h2>
       ${job.automatic ? '<p class="small muted">Encontrada automaticamente na Gupy. Confira a publicação original para complementar informações ausentes.</p>' : ''}
-      <p>${escape(job.description || 'Descrição ainda não cadastrada.')}</p>
+      <p class="job-description-text">${escape(job.description || 'Descrição ainda não cadastrada.')}</p>
       ${job.descriptionTruncated ? '<p class="hint">A descrição disponível excede o limite de armazenamento. Complemente com o anúncio original em Currículos.</p>' : ''}
       ${job.duties?.length ? '<section><h3>Responsabilidades</h3>' + list(job.duties) + '</section>' : ''}
       ${(job.requirements ?? job.skills).length ? '<section><h3>Requisitos</h3>' + list(job.requirements ?? job.skills) + '</section>' : ''}
@@ -410,26 +418,84 @@ function resumeBlocks(selection) {
   ].filter(([, value]) => value?.trim());
 }
 
+function gupyDetailsAvailable(job) {
+  return /^gupy-\d+$/.test(job?.id ?? '') || (job?.source === 'Gupy' && /\/jobs\/\d+(?:[/?#]|$)/.test(job?.url ?? ''));
+}
+function initialJobDescription(job, saved = '') {
+  const desc=String(job.description ?? '').trim();
+  const combined=[desc, ...(job.duties?.length ? ['Responsabilidades\n'+job.duties.join('\n')] : []), ...(job.requirements?.length ? ['Requisitos e qualificações\n'+job.requirements.join('\n')] : [])].filter(Boolean);
+  const complete=combined.join('\n\n');
+  if (saved?.trim() && !(job.descriptionVerified && complete.includes(saved.trim()))) return saved;
+  return complete;
+}
+function resumeJobDescription(job) {
+  return resumeDescriptionDrafts.get(job.id) ?? initialJobDescription(job,data.resumes[job.id]?.fullDescription);
+}
+function descriptionStatus(job) {
+  if (jobDetailPending.has(job.id)) return 'Buscando a descrição completa da vaga na Gupy…';
+  if (job.descriptionVerified) return 'Descrição recuperada da fonte original. Você pode editar se necessário.';
+  if (jobDetails.has(job.id) && gupyDetailsAvailable(job)) return 'A fonte não retornou todos os detalhes. O conteúdo disponível foi preenchido; complemente se necessário.';
+  if (gupyDetailsAvailable(job)) return 'Descrição disponível preenchida automaticamente. Os detalhes da Gupy serão consultados.';
+  return job.description ? 'Descrição cadastrada preenchida automaticamente.' : 'A fonte não disponibilizou descrição automática. Você pode acrescentar o texto aqui.';
+}
+async function enrichJobDescription(job) {
+  if (!job || !gupyDetailsAvailable(job) || job.descriptionVerified || jobDetailPending.has(job.id) || jobDetails.has(job.id)) return;
+  jobDetailPending.add(job.id);
+  const updateStatus=()=>{
+    const panel=content.querySelector('[data-job-id]');
+    if(panel?.dataset.jobId!==job.id) return;
+    const status=panel.querySelector('#resume-description-status');
+    if(status) status.textContent=descriptionStatus(findJob(job.id) ?? job);
+    const button=panel.querySelector('[data-action="prepare-resume-prompt"]');
+    if(button) button.disabled=jobDetailPending.has(job.id);
+  };
+  updateStatus();
+  try {
+    const response=await fetch('./api/discovery?job='+encodeURIComponent(job.id),{cache:'no-store'});
+    if(!response.ok) throw Error('Descrição indisponível');
+    const details=await response.json();
+    if(typeof details.description!=='string') throw Error('Descrição inválida');
+    jobDetails.set(job.id,details);
+    if(details.verified && details.description) {
+      const stored=byId(data.jobs,job.id);
+      if(stored) {
+        Object.assign(stored,{description:details.description,descriptionVerified:true,descriptionTruncated:!!details.truncated});
+        void persist({announceErrors:false});
+      }
+      const current=findJob(job.id);
+      const panel=content.querySelector('[data-job-id]');
+      const field=panel?.dataset.jobId===job.id ? panel.querySelector('#resume-job-description'):null;
+      if(field && !resumeDescriptionDrafts.has(job.id)) field.value=resumeJobDescription(current);
+      if(route==='vagas' && location.hash==jobUrl(job.id)) render();
+    }
+  } catch {
+    jobDetails.set(job.id,{verified:false});
+  } finally {
+    jobDetailPending.delete(job.id);
+    updateStatus();
+  }
+}
 function resumeAssistant(job) {
   return `<section class="panel resume-assistant" data-job-id="${escape(job.id)}" aria-labelledby="resume-assistant-heading">
     <div class="section-row resume-assistant-head">
       <h2 id="resume-assistant-heading">Adaptar com ChatGPT · ATS</h2>
       <div class="tags" aria-label="Dados incluídos no prompt">${tag('Meu perfil')}${tag('Vaga selecionada')}</div>
     </div>
-    <p class="hint">Sem chave de API: copie o prompt, cole no ChatGPT e importe o diagnóstico e o currículo. Revise as evidências antes de salvar.</p>
+    <p class="hint resume-assistant-intro">Sem chave de API: copie o prompt, cole no ChatGPT e importe o diagnóstico e o currículo. Revise as evidências antes de salvar.</p>
     <div class="resume-assistant-grid">
       <section class="resume-step">
         <label class="field" for="resume-instructions">Instruções para o currículo
           <textarea id="resume-instructions" maxlength="${resumeInstructionsLimit}" rows="4">${escape(resumePromptDraft ?? data.resumePrompt ?? defaultResumePrompt)}</textarea>
         </label>
         ${`<details class="resume-description"${resumeDescriptionDrafts.has(job.id) ? ' open' : ''}>
-          <summary>Complementar descrição da vaga</summary>
+          <summary>Descrição da vaga</summary>
+          <p class="hint" id="resume-description-status" role="status">${escape(descriptionStatus(job))}</p>
           <label class="field"><span class="sr-only">Descrição completa da vaga</span>
-            <textarea id="resume-job-description" maxlength="30000" rows="4" placeholder="Cole a descrição completa se quiser incluir mais detalhes no prompt.">${escape(resumeDescriptionDrafts.get(job.id) ?? data.resumes[job.id]?.fullDescription ?? '')}</textarea>
+            <textarea id="resume-job-description" rows="5" placeholder="Descrição indisponível na fonte. Cole aqui se necessário.">${escape(resumeJobDescription(job))}</textarea>
           </label>
         </details>`}
         <div class="action-row">
-          <button type="button" class="button primary" data-action="prepare-resume-prompt" data-id="${escape(job.id)}" aria-controls="resume-prompt-output" aria-expanded="false">Ver prompt para o ChatGPT</button>
+          <button type="button" class="button primary" data-action="prepare-resume-prompt" data-id="${escape(job.id)}" ${jobDetailPending.has(job.id) ? 'disabled' : ''} aria-controls="resume-prompt-output" aria-expanded="false">Ver prompt para o ChatGPT</button>
           ${button('Salvar como padrão', 'save-resume-prompt', 'secondary')}
         </div>
         <div id="resume-prompt-output" class="resume-step prompt-output" hidden>
@@ -785,6 +851,7 @@ function render(changeRoute = false) {
   const pages = { 'visao-geral': dashboard, vagas: () => id ? detail(findJob(id)) : explore(), candidaturas: kanban,
     curriculos: () => resume(findJob(id || data.resumeId)), mercado: market, perfil: profile, alertas: alerts, configuracoes: settings };
   content.innerHTML = pages[route]();
+  if (route === 'curriculos' || (route === 'vagas' && id)) void enrichJobDescription(findJob(id || data.resumeId));
   if (changeRoute) {
     menu.setAttribute('aria-expanded', 'false');
     navigation.classList.remove('open');
@@ -937,7 +1004,9 @@ function applicationEditor(id, stage = 'saved') {
 }
 
 function keepOpportunity(job) {
-  if (!byId(data.jobs, job.id)) data.jobs.push(job);
+  const existing=byId(data.jobs,job.id);
+  if (!existing) data.jobs.push(job);
+  else if (job.descriptionVerified) Object.assign(existing,{description:job.description,descriptionVerified:true,descriptionTruncated:job.descriptionTruncated});
 }
 
 function prepareResume(id) {
@@ -952,6 +1021,7 @@ function prepareResume(id) {
 function prepareResumePrompt(id) {
   const job = findJob(id);
   if (!job) return;
+  if (jobDetailPending.has(id)) { message('Aguarde os detalhes da vaga.'); return; }
   const profile = data.profile;
   const skills = professionalSkills();
   if (!skills.length && !profile.experiences.length &&
