@@ -12,7 +12,7 @@ const toast = document.querySelector('#toast');
 const syncStatus = document.querySelector('#sync-status');
 
 const sections = {
-  'visao-geral': 'Visão geral', vagas: 'Explorar vagas', candidaturas: 'Candidaturas',
+  'visao-geral': 'Visão geral', vagas: 'Explorar vagas',
   curriculos: 'Currículos', mercado: 'Inteligência de mercado', perfil: 'Meu perfil', alertas: 'Meus alertas', configuracoes: 'Configurações'
 };
 
@@ -237,13 +237,12 @@ function jobsByDate() {
 
 function dashboard() {
   const jobs = jobsByDate();
-  const active = data.applications.filter(item => ['applied', 'interview'].includes(item.stage));
   const fresh = jobs.filter(job => publishedWithin(job,24));
   const metrics = [
     ['Novas oportunidades', fresh.length, 'Publicadas nas últimas 24 h'],
     ['Alta aderência', jobs.filter(job => scoreJob(job) >= 80).length, 'A partir de 80%'],
-    ['Em andamento', active.length, 'Candidaturas ativas'],
-    ['Entrevistas', active.filter(item => item.stage === 'interview').length, 'Agendadas ou em avaliação']
+    ['Empresas com vagas', new Set(jobs.map(job => normalized(job.company)).filter(Boolean)).size, 'Com oportunidades disponíveis no Radar'],
+    ['Currículos gerados', Object.keys(data.resumes).length, 'Vagas com currículo salvo']
   ];
   return page('Sua busca de carreira', 'Acompanhe as oportunidades encontradas e suas próximas ações.') + `
     <section class="panel career-assistant"><div><h2>Vagas para meu perfil</h2><p class="hint">Busca nas fontes selecionadas com os cargos do seu objetivo profissional e ordenação por aderência estimada.</p></div>${button('Buscar vagas compatíveis','search-profile-jobs')}</section>
@@ -318,7 +317,7 @@ function detail(job) {
   const diagnosis = data.resumes[job.id]?.diagnostic?.length ? data.resumes[job.id] : {diagnostic:localDiagnosis(job),source:'local'};
   const missing = (job.skills ?? []).filter(skill => !matchedSkills(job).includes(skill));
   const attention = !diagnosis?.diagnostic?.length && score !== null && missing.length ? 'Sem evidências para ' + missing.join(', ') + '.' : '';
-  const saved = data.applications.find(item => item.jobId === job.id);
+  const saved = byId(data.jobs,job.id);
   const roleMeta = [job.company, job.location, job.model, job.contract, job.source, publicationDate(job)!==null?elapsed(publicationDate(job)):'Publicação não informada'].filter(Boolean).join('  ·  ');
 
   return page(job.title, roleMeta) + `<div class="two-col detail-grid">
@@ -331,7 +330,7 @@ function detail(job) {
       ${(job.requirements ?? job.skills).length ? '<section><h3>Requisitos</h3>' + list(job.requirements ?? job.skills) + '</section>' : ''}
       <div class="action-row">
         ${job.url ? `<a class="button secondary" target="_blank" rel="noopener noreferrer" href="${escape(job.url)}">Abrir vaga original ↗</a>` : ''}
-        ${saved ? '<a class="button secondary" href="#candidaturas">Oportunidade salva ✓</a>' : button('Salvar oportunidade', 'save-job', 'secondary', job.id)}
+        ${saved ? '<span class="small positive">Oportunidade salva ✓</span>' : button('Salvar oportunidade', 'save-job', 'secondary', job.id)}
       </div>
     </article>
     <aside class="panel compatibility">
@@ -907,7 +906,7 @@ function addCareerBoard(){
 function settings() {
   return page('Configurações', 'Gerencie os dados do seu espaço pessoal no Radar.') + `
     <section class="panel settings-panel">
-      <h2>Dados da sua conta</h2><p class="hint">Suas vagas, candidaturas e perfil são salvos no Radar e ficam disponíveis quando você entra com a mesma conta.</p>
+      <h2>Dados da sua conta</h2><p class="hint">Suas vagas, currículos e perfil são salvos no Radar e ficam disponíveis quando você entra com a mesma conta.</p>
       <div class="action-row">${button('Baixar meus dados', 'export-data', 'secondary')}${button('Sincronizar agora', 'sync-data', 'secondary')}</div><hr class="rule">
       <div class="action-row"><a class="button secondary" href="/importar">Importar backup</a><form method="post" action="/sair"><button type="submit" class="button secondary">Sair da conta</button></form></div>
       <hr class="rule">
@@ -928,8 +927,7 @@ function render(changeRoute = false) {
   });
   document.querySelector('#breadcrumb').innerHTML = 'Workspace <span aria-hidden="true">/</span> ' + sections[route];
   document.title = sections[route] + ' — Radar';
-  const pages = { 'visao-geral': dashboard, vagas: () => id ? detail(findJob(id)) : explore(), candidaturas: kanban,
-    curriculos: () => resume(findJob(id || data.resumeId)), mercado: market, perfil: profile, alertas: alerts, configuracoes: settings };
+  const pages = { 'visao-geral': dashboard, vagas: () => id ? detail(findJob(id)) : explore(), curriculos: () => resume(findJob(id || data.resumeId)), mercado: market, perfil: profile, alertas: alerts, configuracoes: settings };
   content.innerHTML = pages[route]();
   if (route === 'curriculos' || (route === 'vagas' && id)) void enrichJobDescription(findJob(id || data.resumeId));
   if (changeRoute) {
@@ -1049,15 +1047,11 @@ function reviewImportedJob(target,record,notice) {
   },missing?'Confira os dados disponíveis e preencha apenas o que estiver faltando.':'Tudo pronto para importar a oportunidade.');
 }
 function saveJob(id) {
-  const job = findJob(id);
-  if (!job || data.applications.some(item => item.jobId === id)) return;
-  const score = scoreJob(job);
+  const job=findJob(id);
+  if(!job || byId(data.jobs,id))return;
   keepOpportunity(job);
-  data.applications.push({ id: newId(), jobId: id, title: job.title, company: job.company, stage: 'saved',
-    info: score === null ? job.source : job.source + ' · ' + score + '%', notes: '', updated: Date.now() });
-  commit('Oportunidade adicionada às candidaturas salvas.');
+  commit('Oportunidade salva em Explorar vagas.');
   render();
-  content.querySelector('a[href="#candidaturas"]')?.focus();
 }
 
 function saveProfile(renderAfter = true, showMessage = true) {
@@ -1418,7 +1412,6 @@ const actions = {
     content.querySelector('[data-action="profile-tab"][aria-pressed="true"]')?.focus();
   },
   'profile-save': () => saveProfile(), experience: editExperience, evidence: addEvidence,
-  application: stage => applicationEditor('', stage || 'saved'), 'edit-application': applicationEditor,
   resume: autoResume, 'auto-resume':autoResume, 'search-profile-jobs': () => { filters.order='fit'; filters.query=''; filters.minimum=''; if(route!=='vagas')location.hash='#vagas'; void refreshJobs({fromProfile:true}); }, 'generate-resume': generateResume, 'review-resume': editResume, 'export-resume': exportResume,
   'choose-resume-file': () => content.querySelector('#resume-json-file')?.click(),
   'prepare-resume-prompt': prepareResumePrompt, 'copy-resume-prompt': copyResumePrompt, 'market-prompt': copyMarketPrompt,
