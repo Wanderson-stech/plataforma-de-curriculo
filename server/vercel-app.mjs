@@ -76,6 +76,53 @@ async function applyOwnerProfile(database, userId, rawSeed, makeInitialData, raw
   throw new Error('O perfil mudou durante a atualização.');
 }
 
+function correctOwnerExperienceClassification(state) {
+  if (!state?.profile || state.radarProfileB2BCorrection20261207 === true) return null;
+  const revise = value => {
+    if (typeof value !== 'string' || !/\bB2B\b/i.test(value)) return value;
+    return value
+      .replace(/\b(plataformas?|ferramentas?|sistemas?|produtos?|soluções?)\s+(intern[oa]s?)\s+B2B\b/gi,'$1 $2')
+      .replace(/\b(plataformas?|ferramentas?|sistemas?|produtos?|soluções?)\s+B2B\s+(intern[oa]s?)\b/gi,'$1 $2')
+      .replace(/\bB2B\s*(?:e|\/|&)\s*B2C\b/gi,'B2C')
+      .replace(/\bB2C\s*(?:e|\/|&)\s*B2B\b/gi,'B2C')
+      .replace(/\bB2B\b/gi,'de uso interno');
+  };
+  const skills = value => {
+    if (typeof value !== 'string' || !/\bB2B\b/i.test(value)) return value;
+    return value.split(',').map(s=>s.trim()).filter(s=>!/^B2B$/i.test(s)).map(revise).filter(Boolean).join(', ');
+  };
+  const reviseRecord = item => {
+    if (!item || typeof item !== 'object') return item;
+    const next = {...item};
+    for(const key of ['role','summary','goal','description','activities','projects','title']) {
+      if(typeof next[key]==='string')next[key]=revise(next[key]);
+    }
+    if(typeof next.skills==='string')next.skills=skills(next.skills);
+    if(Array.isArray(next.evidence)) next.evidence=next.evidence.filter(s=>typeof s!=='string'||!/^B2B$/i.test(s.trim())).map(revise);
+    return next;
+  };
+  const profile = reviseRecord(state.profile);
+  profile.experiences = (state.profile.experiences??[]).map(reviseRecord);
+  if (profile.projectContext && typeof profile.projectContext==='object') {
+    profile.projectContext = reviseRecord(profile.projectContext);
+    if(Array.isArray(profile.projectContext.experiences))profile.projectContext.experiences=profile.projectContext.experiences.map(reviseRecord);
+  }
+  return {...state,profile,radarProfileB2BCorrection20261207:true};
+}
+
+async function applyOwnerClassificationCorrection(database,userId){
+  if(userId!=='radar-owner')return;
+  for(let attempt=0;attempt<5;attempt++){
+    const row=await database.prepare('SELECT revision, record FROM workspaces WHERE user_id = ?').bind(userId).first();
+    if(!row)return;
+    const next=correctOwnerExperienceClassification(JSON.parse(row.record));
+    if(!next)return;
+    const written=await database.prepare('UPDATE workspaces SET record = ?, revision = revision + 1 WHERE user_id = ? AND revision = ?').bind(JSON.stringify(next),userId,row.revision).run();
+    if(written.meta.changes===1)return;
+  }
+  throw Error('O perfil mudou durante a correção.');
+}
+
 function matchingBearer(request, secret) {
   if (!secret) return false;
   const actual = Buffer.from(request.headers.get('authorization') ?? '');
@@ -111,6 +158,7 @@ export function createVercelApp({ worker, database, identity, env = process.env 
       if (pathname === '/api/workspace' && request.method === 'GET') {
         await applyOwnerProfile(database, userId, env.RADAR_OWNER_PROFILE_20261207_V2, initialData, env.RADAR_OWNER_PROFILE_20261207);
         await applyOwnerProfile(database, userId, env.RADAR_OWNER_PROFILE_20261207_V3, initialData, undefined, rewriteOwnerProfile);
+        await applyOwnerClassificationCorrection(database, userId);
       }
       headers.set('oai-authenticated-user-id', userId);
     }
