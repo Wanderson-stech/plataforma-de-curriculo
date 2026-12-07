@@ -374,7 +374,7 @@ async function jobDescription(request,db,userId,jobId) {
 }
 
 async function gupySearch(term, prefs) {
-  const args = { term, limit: 40, sortBy: 'relevance', sortOrder: 'desc' };
+  const args = { term, limit: 40, sortBy: 'publishedDate', sortOrder: 'desc' };
   if (prefs.city) args.city = prefs.city;
   if (prefs.models.length && prefs.models.length < Object.keys(modality).length) {
     args.workplaceTypes = prefs.models.map(model => modality[model]).join(',');
@@ -477,7 +477,8 @@ function toOpportunity(job, prefs, roles, now) {
     id: 'gupy-' + job.id, title: title.slice(0, 240), company: company.slice(0, 240), url,
     source: 'Gupy', automatic: true, location: [job.city, job.state].filter(Boolean).join(', ').slice(0, 160),
     model, level, contract: contractLabels[job.type] ?? '',
-    date: Date.parse(job.publishedDate) || now, deadline: Number.isFinite(deadline) ? deadline : null,
+    publishedAt: typeof job.publishedDate === 'string' && Number.isFinite(Date.parse(job.publishedDate)) ? Date.parse(job.publishedDate) : null,
+    date: typeof job.publishedDate === 'string' && Number.isFinite(Date.parse(job.publishedDate)) ? Date.parse(job.publishedDate) : 0, deadline: Number.isFinite(deadline) ? deadline : null,
     description: text, descriptionTruncated: false,
     skills: matches, fit
   };
@@ -493,7 +494,7 @@ function discoveryPayload(row) {
 
 async function refreshDiscovery(db, userId, prefs) {
   const now = Date.now();
-  const criteria = JSON.stringify({ ...prefs, catalog: true, version: 3 });
+  const criteria = JSON.stringify({ ...prefs, catalog: true, version: 4 });
   const lease = now + 75_000;
   const locked = await db.prepare(
     'INSERT INTO job_discovery (user_id, lock_until) VALUES (?, ?) ' +
