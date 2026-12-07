@@ -414,3 +414,16 @@ dialog .dialog-error { color: #922f26; font-size: 13px; }
 .auth-divider::before, .auth-divider::after { content: ''; height: 1px; flex: 1; background: var(--border); }
 .auth-note { margin-top: 10px; color: var(--muted); }
 .auth-options > .auth-note { margin-top: 0; }
+
+.market-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; gap: 20px; }
+.market-panel { display: grid; min-width: 0; gap: 16px; padding: clamp(16px, 2.4vw, 26px); }
+.market-panel header .hint { margin-top: 7px; max-width: 60ch; }
+.market-panel .action-row { gap: 10px 14px; }
+.market-empty { display: grid; gap: 8px; padding: 16px; border-radius: var(--radius); background: var(--background); }
+.market-empty .action-row { margin-top: 4px; }
+.market-count { width: fit-content; color: var(--brand); background: var(--selected); padding: 4px 9px; border-radius: 5px; font-size: 13px; font-weight: 600; }
+.market-table { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+.market-table table { width: 100%; min-width: 345px; border-collapse: collapse; text-align: left; }
+.market-table th, .market-table td { width: auto; height: auto; padding: 9px 12px; vertical-align: top; }
+.market-table th:last-child, .market-table td:last-child { text-align: right; }
+@media (max-width: 1050px) { .market-grid { grid-template-columns: minmax(0, 1fr); } }
