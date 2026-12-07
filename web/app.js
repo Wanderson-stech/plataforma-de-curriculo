@@ -575,7 +575,7 @@ function experienceBullets(item) {
 }
 
 function diagnosticPanel(selection) {
-  if (!selection?.diagnostic?.length) return '';
+  if (!selection?.diagnostic?.length) return selection?.audit?.length ? '<section><h3>Auditoria e pontos de atenção</h3>'+list(selection.audit)+'</section>' : '';
   const labels = {atendido:'Atendido',parcial:'Parcial',nao_demonstrado:'Não demonstrado',nao_atendido:'Não atendido'};
   const priorities = {obrigatorio:'Obrigatório',desejavel:'Desejável',nao_especificado:'Não especificado'};
   return `<section><h3>Diagnóstico de requisitos · ${diagnosticScore(selection.diagnostic)}%</h3>
@@ -1094,8 +1094,9 @@ function editResume(id) {
     ${input('Resumo profissional', 'summary', selection.summary, { type: 'textarea' })}
     <div><h3>Experiências</h3><div class="choices">${choices || '<p class="hint">Cadastre experiências no seu perfil.</p>'}</div></div>
     ${input('Competências', 'skills', selection.skills.join(', '), { placeholder: 'Separe por vírgula' })}
+    ${selection.importWarnings?.length ? `<section><h3>Fontes que precisam de revisão</h3><p class="hint">As atividades sem fonte válida não foram aplicadas. Quando uma experiência fica sem atividades adaptadas, seu conteúdo original é preservado. Confira os pontos abaixo antes de salvar.</p>${list(selection.importWarnings)}</section>` : ''}
     ${diagnosticPanel(selection)}${compare}
-    ${adaptations.length ? '<label><input type="checkbox" name="confirmFacts" required> Revisei as atividades e confirmo que refletem minhas experiências reais.</label>' : ''}
+    ${(adaptations.length || selection.importWarnings?.length) ? '<label><input type="checkbox" name="confirmFacts" required> Revisei as atividades e confirmo que refletem minhas experiências reais.</label>' : ''}
   </div>`, 'Salvar versão', (fields, form) => {
     keepOpportunity(job);
     const selected = new FormData(form).getAll('experience');
