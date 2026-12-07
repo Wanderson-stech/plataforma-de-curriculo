@@ -11,6 +11,10 @@ export function experienceSources(item) {
   return [...new Set([...lines(item.description), ...lines(item.activities), ...(item.evidence ?? []).map(String), ...String(item.skills ?? '').split(',').map(s => s.trim()).filter(Boolean)])];
 }
 
+function generalSources(profile, skills) {
+  return [...new Set([profile.summary, profile.formation, profile.projects, profile.certifications, profile.languages].flatMap(lines).concat(skills).filter(Boolean))];
+}
+
 export function buildResumePrompt(profile, job, skills, instructions, fullDescription = '') {
   const context = {
     vaga: {
@@ -23,6 +27,7 @@ export function buildResumePrompt(profile, job, skills, instructions, fullDescri
       area: profile.role, objetivo: profile.goal, resumo: profile.summary,
       formacao: profile.formation, projetos: profile.projects, certificacoes: profile.certifications,
       idiomas: profile.languages, competencias: skills,
+      fontes_gerais: {id:'__perfil__', fontes:generalSources(profile,skills).map((texto,indice)=>({indice,texto}))},
       experiencias: profile.experiences.map(item => ({
         id: item.id, cargo: item.title, empresa: item.company, periodo: item.period,
         fontes: experienceSources(item).map((texto, indice) => ({ indice, texto }))
@@ -39,7 +44,7 @@ export function buildResumePrompt(profile, job, skills, instructions, fullDescri
     '4. Faça auditoria crítica de palavras-chave, lacunas, legibilidade e consistência, sob a ótica do recrutador e do gestor. O Radar calcula uma estimativa própria, não um score oficial ATS. Não prometa aprovação.',
     'Retorne apenas JSON válido, sem Markdown. Formato obrigatório (IDs e competências exatamente como no perfil; índices de fontes começam em zero):',
     JSON.stringify({vaga_id:job.id,resumo:"até 1400 caracteres",experiencias:["ID da experiência"],competencias:["termo exato do perfil"],adaptacoes:[{experiencia_id:"ID selecionado",atividades:[{texto:"atividade reescrita",fontes:[0]}]}],diagnostico:[{requisito:"nome",trecho_vaga:"trecho literal",prioridade:"obrigatorio | desejavel | nao_especificado",status:"atendido | parcial | nao_demonstrado | nao_atendido",evidencias:[{experiencia_id:"ID",fonte:0}],observacao:"justificativa"}],auditoria:["ponto de atenção ou recomendação"]},null,2),
-    'Toda adaptação deve citar ao menos uma fonte da própria experiência. Todo requisito atendido ou parcial deve citar evidência de experiência; se a evidência estiver apenas na formação, idiomas, projetos ou competências, explique na observação e classifique como nao_demonstrado para revisão humana. Use listas vazias quando faltar informação. Resumo vazio se não sustentado. Até 30 requisitos, 8 atividades por experiência, 12 recomendações. Não devolva exemplos fictícios.',
+    'Toda adaptação deve citar ao menos uma fonte da própria experiência. Todo requisito atendido ou parcial deve citar fonte de experiência ou fonte geral (use experiencia_id __perfil__ para fontes_gerais). Uma competência autodeclarada não comprova nível avançado, anos de experiência ou resultado. Use listas vazias quando faltar informação. Resumo vazio se não sustentado. Até 30 requisitos, 8 atividades por experiência, 12 recomendações. Não devolva exemplos fictícios.',
     JSON.stringify(context, null, 2)
   ].join('\n\n');
 }
@@ -89,7 +94,7 @@ export function parseResumeAnswer(answer, jobId, profile, skills, job, fullDescr
         !priorities.includes(d.prioridade) || !statuses.includes(d.status) || !Array.isArray(d.evidencias) ||
         !validText(d.observacao, 900)) fail('Requisito sem trecho válido da vaga ou classificação inválida.');
     const evidence = d.evidencias.map(e => {
-      const sources = experiences.get(e?.experiencia_id);
+      const sources = e?.experiencia_id === '__perfil__' ? generalSources(profile,skills) : experiences.get(e?.experiencia_id);
       if (!sources || !Number.isInteger(e.fonte) || e.fonte < 0 || e.fonte >= sources.length) fail('Evidência de requisito inválida.');
       return { id: e.experiencia_id, text: sources[e.fonte] };
     });
