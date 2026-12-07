@@ -271,8 +271,15 @@ function searchPrefs(state, filters = state?.alerts) {
   const profile = state?.profile;
   const skills = preferenceList([profile?.skills, ...(profile?.experiences ?? []).map(item => item.skills)]
     .filter(value => typeof value === 'string').flatMap(value => value.split(',')), 80);
+  const scores = Object.fromEntries(Object.entries(state?.resumes ?? {}).flatMap(([id, resume]) => {
+    if (!Array.isArray(resume?.diagnostic) || !resume.diagnostic.length) return [];
+    const rows = [...new Map(resume.diagnostic.map(d => [normalize(d.requirement).replace(/\s+/g,' '),d])).values()];
+    const weight = d => d.priority === 'obrigatorio' ? 2 : 1;
+    const denominator = rows.reduce((sum,d)=>sum+weight(d),0);
+    return [[id,Math.round(100*rows.reduce((sum,d)=>sum+weight(d)*(d.status==='atendido'?1:d.status==='parcial'?.5:0),0)/denominator)]];
+  }));
   return {
-    roles, skills,
+    roles, skills, scores,
     models: preferenceList(filters.models, 3).filter(model => Object.hasOwn(modality, model)),
     levels: preferenceList(filters.levels, 4),
     city: searchCity(filters.city),
@@ -378,7 +385,7 @@ function toOpportunity(job, prefs, roles, now) {
     return term && searchable.includes(' ' + term + ' ');
   });
   // Matching profile terms is not a requirement denominator. Leave fit unknown until a structured diagnosis.
-  const fit = null;
+  const fit = prefs.scores?.['gupy-' + job.id] ?? null;
   const company = job.isConfidentialCareerPage ? 'Empresa confidencial' : String(job.careerPageName || 'Empresa não informada');
   return {
     id: 'gupy-' + job.id, title: title.slice(0, 240), company: company.slice(0, 240), url,
@@ -425,7 +432,7 @@ async function refreshDiscovery(db, userId, prefs) {
     }
     const jobs = [...byId.values()].sort((a, b) => b.date - a.date).slice(0, 72);
     const seen = new Set(previous ? JSON.parse(previous.seen) : []);
-    const eligible = jobs.filter(job => prefs.minimum === 0 || (job.fit !== null && job.fit >= prefs.minimum));
+    const eligible = jobs.filter(job => job.fit === null || job.fit >= prefs.minimum);
     const newJobs = eligible.filter(job => !seen.has(job.id));
     const history = [...new Set([...eligible.map(job => job.id), ...seen])].slice(0, 1200);
     await db.prepare(
