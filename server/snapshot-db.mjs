@@ -20,7 +20,7 @@ export async function importOwnerSnapshot(store, ownerId, { workspace, discovery
       .run(ownerId, workspace.revision, workspace.record);
     if (discovery) {
       if (!Number.isSafeInteger(discovery.checked_at) ||
-          !Array.isArray(JSON.parse(discovery.jobs)) || !Array.isArray(JSON.parse(discovery.seen))) {
+          !(Array.isArray(JSON.parse(discovery.jobs)) || Array.isArray(JSON.parse(discovery.jobs)?.jobs)) || !Array.isArray(JSON.parse(discovery.seen))) {
         throw new Error('O arquivo de migração contém um histórico de busca inválido.');
       }
       db.prepare('INSERT INTO job_discovery (user_id, criteria, checked_at, jobs, seen) VALUES (?, ?, ?, ?, ?)')
