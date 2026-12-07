@@ -445,3 +445,28 @@ dialog .dialog-error { color: #922f26; font-size: 13px; }
 @media (max-width: 760px) { .career-assistant { align-items: stretch; flex-direction: column; padding: 16px 14px; } .career-assistant > .button { align-self: flex-start; } }
 
 .publication-hint { margin: 12px 0 0; }
+
+/* Discovery, automatic market intelligence and resume audit */
+.feed-panel { padding: 16px 20px; margin: 18px 0; display: grid; gap: 10px; }
+.feed-panel h2 { font-size: 16px; margin-bottom: 4px; }
+.feed-panel .section-row { gap: 12px; flex-wrap: wrap; }
+.market-metrics { margin: 16px 0 20px; }
+.market-gap { display:grid; gap:6px; padding:14px 0; border-bottom:1px solid var(--border); }
+.market-gap:last-of-type { border-bottom:0; }
+.market-meter { margin-top:8px; height:5px; background:var(--selected); border-radius:4px; overflow:hidden; }
+.market-meter span { display:block; background:var(--brand); height:100%; border-radius:4px; }
+.market-advanced { margin-top:20px; }
+.market-advanced details { display:grid; gap:12px; }
+.market-advanced summary, .resume-audit summary { cursor:pointer; font-weight:600; }
+.resume-audit { margin-bottom:20px; }
+.resume-audit > details { border-top:1px solid var(--border); padding:13px 0 0; }
+.resume-audit details[open] > summary { margin-bottom:12px; }
+.audit-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+.audit-stats > div { display:grid; gap:8px; border:1px solid var(--border); padding:13px; border-radius:var(--radius); min-width:0; }
+.audit-stats strong { font-size:24px; line-height:1.2; }
+.audit-table table { min-width:520px; }
+.audit-table td:last-child, .audit-table th:last-child { text-align:left; }
+.audit-evidence { display:grid; gap:6px; padding:12px; border:1px solid var(--border); border-radius:var(--radius); margin:10px 0; overflow-wrap:anywhere; }
+.audit-evidence p { margin:0; font-size:14px; line-height:1.5; }
+.resume-audit ul { overflow-wrap:anywhere; }
+@media (max-width:800px) { .audit-stats { grid-template-columns:repeat(2,minmax(0,1fr)); } .feed-panel { padding:14px; } }
