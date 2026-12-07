@@ -11,6 +11,7 @@
     "start": "node server/local.mjs"
   },
   "dependencies": {
+    "@vercel/blob": "^2.9.0",
     "pdfjs-dist": "6.5.438"
   }
 }
