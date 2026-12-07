@@ -243,6 +243,7 @@ const contractLabels = {
   vacancy_legal_entity: 'PJ', vacancy_type_autonomous: 'Autônomo'
 };
 const refreshInterval = 5 * 60_000;
+const manualRefreshInterval = 60_000;
 
 function normalize(text) {
   return String(text ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
@@ -264,8 +265,16 @@ function searchCity(value) {
   }).filter(Boolean).join(',');
 }
 
+function profileSearchRoles(profile){
+ const source=[profile?.role,profile?.goal].filter(Boolean).join(' ');
+ const matched=source.match(/\b(?:product\s+designer|designer\s+de\s+produto|ux\s*\/\s*ui\s+designer|ui\s*\/\s*ux\s+designer|ux\s+designer|ui\s+designer|designer\s+(?:ux|ui)|design\s+de\s+produto)\b/gi)??[];
+ if(matched.length)return [...new Set([...matched.map(s=>s.replace(/^design de produto$/i,'Designer de Produto')), ...(matched.some(s=>/product|produto/i.test(s))?['Product Designer','Designer de Produto','UX Designer']:[])].map(s=>s.trim()))].slice(0,6);
+ return preferenceList(String(profile?.role??'').split(/[|,;]/).map(s=>s.trim()).filter(s=>s.length>=3&&s.length<=75),3);
+}
 function searchPrefs(state, filters = state?.alerts) {
-  const roles = preferenceList(filters?.roles, 6);
+  filters=filters??{};
+  const configured=preferenceList(filters.roles, 6);
+  const roles=configured.length?configured:profileSearchRoles(state?.profile);
   if (!roles.length) return null;
 
   const profile = state?.profile;
@@ -588,7 +597,9 @@ const listDiscovery = (db, userId) => db.prepare(
 ).bind(userId).first();
 
 function discoveryPayload(row) {
-  return { checkedAt: row?.checked_at || null, jobs: row ? JSON.parse(row.jobs) : [] };
+  const stored=row?JSON.parse(row.jobs):[];
+  const legacy=Array.isArray(stored);
+  return { checkedAt:row?.checked_at||null,jobs:legacy?stored:stored.jobs??[],sources:legacy?{}:stored.sources??{},lastSuccessAt:legacy?row?.checked_at||null:stored.lastSuccessAt??null,partial:legacy?false:!!stored.partial };
 }
 
 
@@ -774,15 +785,15 @@ function dedupJobs(jobs){
  const seen=new Set();return jobs.filter(j=>{let key=j.url;try{const u=new URL(j.url);u.search='';u.hash='';key=u.href.replace(/\/$/,'');}catch{}if(seen.has(key))return false;seen.add(key);return true;});
 }
 
-async function refreshDiscovery(db, userId, prefs) {
+async function refreshDiscovery(db, userId, prefs, force=false) {
   const now = Date.now();
-  const criteria = JSON.stringify({ ...prefs, catalog: true, version: 6 });
+  const criteria = JSON.stringify({ ...prefs, catalog: true, version: 7 });
   const lease = now + 75_000;
   const locked = await db.prepare(
     'INSERT INTO job_discovery (user_id, lock_until) VALUES (?, ?) ' +
     'ON CONFLICT(user_id) DO UPDATE SET lock_until = excluded.lock_until ' +
     'WHERE job_discovery.lock_until <= ? AND (job_discovery.criteria != ? OR job_discovery.checked_at <= ?)'
-  ).bind(userId, lease, now, criteria, now - refreshInterval).run();
+  ).bind(userId, lease, now, criteria, now - (force?manualRefreshInterval:refreshInterval)).run();
   const previous = await listDiscovery(db, userId);
   if (locked.meta.changes !== 1) return {
     ...discoveryPayload(previous), newJobs: [], status: previous?.lock_until > now ? 'busy' : 'cached'
@@ -797,18 +808,31 @@ async function refreshDiscovery(db, userId, prefs) {
     if(prefs.sources.includes('Encontre Jobs')) for(const term of [...terms].slice(0,3)) tasks.push({source:'Encontre Jobs',run:()=>encontreSearch(term,prefs,roles)});
     for(const board of prefs.boards) if(prefs.sources.includes(board.provider)) tasks.push({source:board.provider,run:()=>careerBoard(board,prefs,roles)});
     const responses=await Promise.allSettled(tasks.map(t=>t.run()));
+    const old=discoveryPayload(previous),sameCriteria=previous?.criteria===criteria;
     const statuses={};const byId=new Map();
-    responses.forEach((r,i)=>{const source=tasks[i].source;const status=statuses[source]??={ok:0,failed:0,count:0};if(r.status==='fulfilled'){status.ok++;status.count+=r.value.length;for(const job of r.value)byId.set(job.id,job);}else status.failed++;});
-    if(tasks.length&&responses.every(r=>r.status==='rejected'))throw Error('Todas as fontes indisponíveis');
+    responses.forEach((r,i)=>{
+      const source=tasks[i].source;const status=statuses[source]??={ok:0,failed:0,count:0,lastSuccessAt:old.sources?.[source]?.lastSuccessAt??null};
+      if(r.status==='fulfilled'){status.ok++;status.count+=r.value.length;status.lastSuccessAt=now;for(const job of r.value)byId.set(job.id,{...job,cachedSource:false});}
+      else {status.failed++; console.warn('Radar discovery source failed:',source,String(r.reason?.message??'Falha na consulta').slice(0,180));}
+    });
+    const successful=responses.some(r=>r.status==='fulfilled');
+    const partial=Object.values(statuses).some(s=>s.failed>0);
+    // Do not lose the last usable feed during a temporary provider outage.
+    // Retain only cached results of failed sources under the same search criteria.
+    if(sameCriteria||!successful)for(const job of old.jobs){
+      if(!byId.has(job.id)&&prefs.sources.includes(job.source)&&(!job.deadline||job.deadline>=now)&&statuses[job.source]?.failed)byId.set(job.id,{...job,cachedSource:true});
+    }
     const jobs=dedupJobs([...byId.values()]).sort((a,b)=>b.date-a.date).slice(0,120);
+    const lastSuccessAt=successful?now:old.lastSuccessAt;
+    const payload={jobs,sources:statuses,lastSuccessAt,partial};
     const seen = new Set(previous ? JSON.parse(previous.seen) : []);
     const eligible = jobs.filter(job => job.fit === null || job.fit >= prefs.minimum);
-    const newJobs = eligible.filter(job => !seen.has(job.id));
+    const newJobs = eligible.filter(job => !job.cachedSource&&!seen.has(job.id));
     const history = [...new Set([...eligible.map(job => job.id), ...seen])].slice(0, 1200);
     await db.prepare(
       'UPDATE job_discovery SET criteria = ?, checked_at = ?, jobs = ?, seen = ?, lock_until = 0 WHERE user_id = ? AND lock_until = ?'
-    ).bind(criteria, now, JSON.stringify(jobs), JSON.stringify(history), userId, lease).run();
-    return { checkedAt: now, jobs, newJobs, status: 'ok', sources:statuses };
+    ).bind(criteria, now, JSON.stringify(payload), JSON.stringify(history), userId, lease).run();
+    return {checkedAt:now,...payload,newJobs,status:successful?'ok':'unavailable'};
   } catch (error) {
     await db.prepare('UPDATE job_discovery SET lock_until = 0 WHERE user_id = ? AND lock_until = ?')
       .bind(userId, lease).run();
@@ -830,19 +854,19 @@ async function handleDiscovery(request, db, pathname) {
       return json({ error: 'Use a conexão privada da tarefa agendada.' }, 403);
     }
     const { results } = await db.prepare(
-      "SELECT user_id, record FROM workspaces WHERE json_extract(record, '$.alerts.active') = 1 " +
-      "AND json_extract(record, '$.alerts.inApp') = 1 LIMIT 10"
+      "SELECT user_id, record FROM workspaces WHERE user_id = 'radar-owner' LIMIT 1"
     ).all();
     const combined = { checked: 0, newCount: 0, failed: 0, newJobs: [] };
     for (const row of results) {
       try {
-        const prefs = searchPrefs(JSON.parse(row.record));
+        const saved=JSON.parse(row.record);
+        const prefs = searchPrefs(saved);
         if (!prefs) continue;
         const update = await refreshDiscovery(db, row.user_id, prefs);
         if (update.status === 'busy') continue;
+        if(update.status==='unavailable'){combined.failed++;continue;}
         combined.checked += 1;
-        combined.newCount += update.newJobs.length;
-        combined.newJobs.push(...update.newJobs.slice(0, 4).map(notificationJob));
+        if(saved.alerts?.active&&saved.alerts?.inApp){combined.newCount += update.newJobs.length;combined.newJobs.push(...update.newJobs.slice(0,4).map(notificationJob));}
       } catch {
         combined.failed += 1;
       }
@@ -873,6 +897,6 @@ async function handleDiscovery(request, db, pathname) {
   if (filters?.action === 'import-link') return lookupImportedJob(filters.url);
   const prefs = searchPrefs(state, filters);
   if (!prefs) return json({ error: 'Adicione ao menos um cargo de interesse em Meus alertas.' }, 422);
-  const update = await refreshDiscovery(db, userId, prefs);
-  return json({ jobs: update.jobs, checkedAt: update.checkedAt, status: update.status, sources:update.sources, newCount: update.newJobs.length });
+  const update = await refreshDiscovery(db, userId, prefs, filters?.force===true);
+  return json({jobs:update.jobs,checkedAt:update.checkedAt,lastSuccessAt:update.lastSuccessAt??null,partial:!!update.partial,status:update.status,sources:update.sources??{},newCount:update.newJobs.length});
 }
