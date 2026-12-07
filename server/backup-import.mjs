@@ -12,7 +12,7 @@ function page(message = '', status = 200) {
   <div class="action-row"><button class="button primary">Importar para o Radar</button><a href="/#configuracoes">Voltar</a></div>
   ${message ? '<p role="status">' + message + '</p>' : ''}</form></section></main></html>`, {
     status, headers: {
-      'content-type':'text/html; charset=utf-8', 'cache-control':'no-store', 'referrer-policy':'no-referrer',
+      'content-type':'text/html; charset=utf-8', 'cache-control':'no-store', 'referrer-policy':'strict-origin',
       'content-security-policy': "default-src 'none'; style-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'"
     }
   });

@@ -19,7 +19,7 @@
   ],
   "headers": [
     {"source": "/", "headers": [
-      {"key": "Referrer-Policy", "value": "no-referrer"},
+      {"key": "Referrer-Policy", "value": "strict-origin"},
       {"key": "X-Content-Type-Options", "value": "nosniff"},
       {"key": "Content-Security-Policy", "value": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'none'"}
     ]}

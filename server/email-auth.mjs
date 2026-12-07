@@ -15,7 +15,7 @@ function html(text, body, status = 200, extraHeaders = {}) {
   <main class="content"><div class="panel settings-panel"><h1>${text}</h1>${body}</div></main></html>`, {
     status,
     headers: {
-      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'strict-origin',
       'content-security-policy': "default-src 'none'; style-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'",
       ...extraHeaders
     }
