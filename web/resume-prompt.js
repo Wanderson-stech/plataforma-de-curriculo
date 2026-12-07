@@ -42,20 +42,56 @@ export function buildResumePrompt(profile, job, skills, instructions, fullDescri
     '2. Cruze cada requisito com evidências reais do perfil. Use atendido, parcial, nao_demonstrado ou nao_atendido (somente se houver prova de não atendimento). Associe cada evidência ao texto exato do perfil. Não confunda ausência de informação com ausência de experiência.',
     '3. Adapte resumo, competências e atividades por experiência. Para cada atividade reescrita, use verbo de ação, iniciativa, contexto e resultado comprovado quando disponível. Priorize experiências relevantes; não invente dados, senioridade, liderança, métricas, ferramentas ou resultados. Preserve cargos, empresas e datas. Não repita palavras-chave artificialmente. Não misture experiências de períodos diferentes.',
     '4. Faça auditoria crítica de palavras-chave, lacunas, legibilidade e consistência, sob a ótica do recrutador e do gestor. O Radar calcula uma estimativa própria, não um score oficial ATS. Não prometa aprovação.',
-    'Retorne apenas JSON válido, sem Markdown. Formato obrigatório (IDs e competências exatamente como no perfil; índices de fontes começam em zero):',
+    'Retorne apenas um objeto JSON válido dentro de um único bloco de código JSON, sem texto antes ou depois, para usar o botão Copiar código. Formato obrigatório (IDs e competências exatamente como no perfil; índices de fontes começam em zero):',
     JSON.stringify({vaga_id:job.id,resumo:"até 1400 caracteres",experiencias:["ID da experiência"],competencias:["termo exato do perfil"],adaptacoes:[{experiencia_id:"ID selecionado",atividades:[{texto:"atividade reescrita",fontes:[0]}]}],diagnostico:[{requisito:"nome",trecho_vaga:"trecho literal",prioridade:"obrigatorio | desejavel | nao_especificado",status:"atendido | parcial | nao_demonstrado | nao_atendido",evidencias:[{experiencia_id:"ID",fonte:0}],observacao:"justificativa"}],auditoria:["ponto de atenção ou recomendação"]},null,2),
     'Toda adaptação deve citar ao menos uma fonte da própria experiência. Todo requisito atendido ou parcial deve citar fonte de experiência ou fonte geral (use experiencia_id __perfil__ para fontes_gerais). Uma competência autodeclarada não comprova nível avançado, anos de experiência ou resultado. Use listas vazias quando faltar informação. Resumo vazio se não sustentado. Até 30 requisitos, 8 atividades por experiência, 12 recomendações. Não devolva exemplos fictícios.',
     JSON.stringify(context, null, 2)
   ].join('\n\n');
 }
 
+// Recover common clipboard formatting without changing valid JSON or evidence text.
+export function decodeResumeAnswer(raw) {
+  const text=String(raw ?? '').trim();
+  const variants=[text];
+  const unwrap = value => value.replace(/^\s*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n?[ \t]*```\s*$/i,'$1').trim();
+  variants.push(unwrap(text));
+  // Rich-text copying may encode indentation as HTML entities and insert
+  // Markdown hard-break backslashes at the ends of structural lines.
+  function cleanClipboard(value) {
+    let output='', quoted=false, escaped=false;
+    for(let i=0;i<value.length;i++) {
+      const ch=value[i];
+      if(quoted) {
+        output+=ch;
+        if(escaped) escaped=false;
+        else if(ch==='\\') escaped=true;
+        else if(ch==='"') quoted=false;
+        continue;
+      }
+      if(ch==='"') {quoted=true;output+=ch;continue;}
+      const entity=/^&(?:#x(?:20|a0|9|a|d|200b|feff)|#(?:32|160|9|10|13|8203|65279)|nbsp);/i.exec(value.slice(i,i+12));
+      if(entity) {output+=' ';i+=entity[0].length-1;continue;}
+      if(ch==='\\' && /^(?:[ \t]*)\r?\n/.test(value.slice(i+1))) continue;
+      if(/[\u200B\u200C\u200D\uFEFF]/.test(ch)) continue;
+      output+=/\s/.test(ch) && !/[ \r\n\t]/.test(ch)?' ':ch;
+    }
+    return output;
+  }
+  variants.push(unwrap(cleanClipboard(text)));
+  // An entire JSON code block may be surrounded by an explanatory sentence.
+  const blocks=[...text.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi)];
+  if(blocks.length===1) variants.push(blocks[0][1].trim(),cleanClipboard(blocks[0][1]).trim());
+  for(const candidate of [...new Set(variants)]) {
+    try { return JSON.parse(candidate); } catch {}
+  }
+  throw new Error('A resposta não está em JSON válido. Use o botão de copiar do bloco de código do ChatGPT ou importe o arquivo .json original.');
+}
+
 export function parseResumeAnswer(answer, jobId, profile, skills, job, fullDescription = '') {
   const text = answer.trim();
   if (!text) throw new Error('Cole a resposta do ChatGPT para continuar.');
   if (text.length > resumeAnswerLimit) throw new Error('Resposta muito longa. Solicite um JSON mais conciso.');
-  let response;
-  try { response = JSON.parse(text.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')); }
-  catch { throw new Error('Cole o JSON completo gerado pelo ChatGPT.'); }
+  const response = decodeResumeAnswer(text);
   const fail = message => { throw new Error(message); };
   const validText = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
   if (typeof response?.vaga_id !== 'string' || typeof response.resumo !== 'string' || response.resumo.length > 1400 ||
