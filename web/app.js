@@ -2,7 +2,7 @@ import { initialData, levels, models, stages } from './data.js';
 import { createPdf } from './pdf.js';
 import { validateResumePdf } from './pdf-validation.js';
 import { recoverWorkspace } from './legacy.js';
-import { buildResumePrompt, defaultResumePrompt, parseResumeAnswer, resumeAnswerLimit, resumeInstructionsLimit } from './resume-prompt.js';
+import { buildResumePrompt, defaultResumePrompt, parseResumeAnswer, resumeAnswerLimit, resumeInstructionsLimit, diagnosticScore } from './resume-prompt.js';
 
 const content = document.querySelector('main');
 const navigation = document.querySelector('#main-nav');
@@ -149,7 +149,9 @@ function progress(value, label) {
 }
 
 function scoreJob(job) {
-  if (job.automatic) return job.fit ?? null;
+  const diagnosis = diagnosticScore(data.resumes[job.id]?.diagnostic);
+  if (diagnosis !== null) return diagnosis;
+  if (job.automatic) return null;
   if (!job.skills?.length || !profileSkills().size) return null;
   return Math.round(100 * matchedSkills(job).length / job.skills.length);
 }
@@ -281,15 +283,16 @@ function detail(job) {
   if (!job) return page('Vaga indisponível', '') + '<a class="link-button" href="#vagas">Voltar para explorar vagas ›</a>';
   const score = scoreJob(job);
   const evidence = matchedSkills(job);
+  const diagnosis = data.resumes[job.id];
   const missing = (job.skills ?? []).filter(skill => !matchedSkills(job).includes(skill));
-  const attention = score !== null && missing.length ? 'Sem evidências para ' + missing.join(', ') + '.' : '';
+  const attention = !diagnosis?.diagnostic?.length && score !== null && missing.length ? 'Sem evidências para ' + missing.join(', ') + '.' : '';
   const saved = data.applications.find(item => item.jobId === job.id);
   const roleMeta = [job.company, job.location, job.model, job.contract, job.source, elapsed(job.date)].filter(Boolean).join('  ·  ');
 
   return page(job.title, roleMeta) + `<div class="two-col detail-grid">
     <article class="panel description">
       <h2>Sobre a oportunidade</h2>
-      ${job.automatic ? '<p class="small muted">Encontrada automaticamente na Gupy. Abra a publicação original para ler a descrição completa.</p>' : ''}
+      ${job.automatic ? '<p class="small muted">Encontrada automaticamente na Gupy. Confira a publicação original para complementar informações ausentes.</p>' : ''}
       <p>${escape(job.description || 'Descrição ainda não cadastrada.')}</p>
       ${job.duties?.length ? '<section><h3>Responsabilidades</h3>' + list(job.duties) + '</section>' : ''}
       ${(job.requirements ?? job.skills).length ? '<section><h3>Requisitos</h3>' + list(job.requirements ?? job.skills) + '</section>' : ''}
@@ -301,13 +304,14 @@ function detail(job) {
     <aside class="panel compatibility">
       <h2>Aderência ao seu perfil</h2>
       <strong class="score">${score === null ? '—' : score + '%'}</strong>
-      <p class="hint">${score === null ? 'Informe as competências do perfil e os requisitos da vaga para estimar a aderência.' : job.automatic ? 'Competências do seu perfil citadas na vaga' : 'Compatibilidade estimada'}</p>
+      <p class="hint">${score === null ? 'Sem diagnóstico de requisitos. Prepare o currículo para analisar a aderência.' : 'Compatibilidade estimada com os requisitos analisados'}</p>
       ${progress(score ?? 0, 'Compatibilidade estimada')}
       <section><h3>${job.automatic ? 'Competências encontradas na descrição' : 'Requisitos com evidências'}</h3>
         ${evidence.length ? list(evidence, 'checklist') : '<p class="hint">Nenhuma evidência correspondente.</p>'}
         ${attention ? `<div class="attention-block"><h3>Pontos de atenção</h3><p class="hint warning">${escape(attention)}</p></div>` : ''}
         <p class="small muted fit-note">A pontuação é uma estimativa do Radar, não do ATS.</p>
       </section>
+      ${diagnosticPanel(diagnosis)}
       <section class="prepare"><h3>Preparar candidatura</h3><p class="hint">Selecione experiências e adapte o conteúdo do seu currículo.</p>
         ${button('Gerar currículo personalizado', 'resume', 'primary', job.id)}
       </section>
@@ -385,7 +389,10 @@ function resumeSelection(job) {
   return {
     ...saved,
     summary: saved?.summary ?? profile.summary,
-    experiences: profile.experiences.filter(item => !saved || saved.selected.includes(item.id)),
+    experiences: (saved?.experienceSnapshot ?? profile.experiences.filter(item => !saved || saved.selected.includes(item.id))).map(item => {
+      const adapted = saved?.adaptations?.find(a => a.id === item.id);
+      return adapted ? {...item, adaptedBullets: adapted.bullets.map(b => b.text)} : item;
+    }),
     skills: saved?.skills ?? [...new Set([...matchedSkills(job), ...commaList(profile.skills)])]
   };
 }
@@ -405,20 +412,21 @@ function resumeBlocks(selection) {
 function resumeAssistant(job) {
   return `<section class="panel resume-assistant" data-job-id="${escape(job.id)}" aria-labelledby="resume-assistant-heading">
     <div class="section-row resume-assistant-head">
-      <h2 id="resume-assistant-heading">Adaptar com ChatGPT</h2>
+      <h2 id="resume-assistant-heading">Adaptar com ChatGPT · ATS</h2>
       <div class="tags" aria-label="Dados incluídos no prompt">${tag('Meu perfil')}${tag('Vaga selecionada')}</div>
     </div>
+    <p class="hint">Sem chave de API: copie o prompt, cole no ChatGPT e importe o diagnóstico e o currículo. Revise as evidências antes de salvar.</p>
     <div class="resume-assistant-grid">
       <section class="resume-step">
         <label class="field" for="resume-instructions">Instruções para o currículo
           <textarea id="resume-instructions" maxlength="${resumeInstructionsLimit}" rows="4">${escape(resumePromptDraft ?? data.resumePrompt ?? defaultResumePrompt)}</textarea>
         </label>
-        ${job.automatic || !job.description ? `<details class="resume-description"${resumeDescriptionDrafts.has(job.id) ? ' open' : ''}>
+        ${`<details class="resume-description"${resumeDescriptionDrafts.has(job.id) ? ' open' : ''}>
           <summary>Complementar descrição da vaga</summary>
           <label class="field"><span class="sr-only">Descrição completa da vaga</span>
-            <textarea id="resume-job-description" maxlength="9000" rows="4" placeholder="Cole a descrição completa se quiser incluir mais detalhes no prompt.">${escape(resumeDescriptionDrafts.get(job.id))}</textarea>
+            <textarea id="resume-job-description" maxlength="30000" rows="4" placeholder="Cole a descrição completa se quiser incluir mais detalhes no prompt.">${escape(resumeDescriptionDrafts.get(job.id) ?? data.resumes[job.id]?.fullDescription ?? '')}</textarea>
           </label>
-        </details>` : ''}
+        </details>`}
         <div class="action-row">
           <button type="button" class="button primary" data-action="prepare-resume-prompt" data-id="${escape(job.id)}" aria-controls="resume-prompt-output" aria-expanded="false">Ver prompt para o ChatGPT</button>
           ${button('Salvar como padrão', 'save-resume-prompt', 'secondary')}
@@ -460,6 +468,8 @@ function resume(job) {
       <h3>Experiências</h3>
       ${selection.experiences.length ? list(selection.experiences.map(item => item.title), 'checklist') : '<p class="hint">Nenhuma experiência selecionada.</p>'}
       <h3 class="skills-title">Competências priorizadas</h3><div class="tags">${selection.skills.map(tag).join('') || '<p class="hint">Nenhuma competência selecionada.</p>'}</div><hr class="rule">
+      ${diagnosticPanel(selection)}
+      ${versionHistory(selection)}
       <h3>Verificação do PDF para ATS</h3>
       <div id="pdf-report" class="pdf-report" aria-live="polite">${pdfReportText(report)}</div>
       <p class="small warning">${profile.name ? 'Revise seus dados antes de enviar o currículo.' : 'Preencha o nome no seu perfil para exportar o currículo.'}</p>
@@ -491,7 +501,29 @@ function resume(job) {
 }
 
 function experienceBullets(item) {
+  if (Array.isArray(item.adaptedBullets)) return item.adaptedBullets;
   return [...lineList(item.activities || item.description), ...item.evidence];
+}
+
+function diagnosticPanel(selection) {
+  if (!selection?.diagnostic?.length) return '';
+  const labels = {atendido:'Atendido',parcial:'Parcial',nao_demonstrado:'Não demonstrado',nao_atendido:'Não atendido'};
+  const priorities = {obrigatorio:'Obrigatório',desejavel:'Desejável',nao_especificado:'Não especificado'};
+  return `<section><h3>Diagnóstico de requisitos · ${diagnosticScore(selection.diagnostic)}%</h3>
+    <p class="hint">Estimativa do Radar sobre os requisitos identificados: obrigatório vale 2; demais valem 1; parcial vale metade. Não é pontuação oficial do ATS. Confira a cobertura do anúncio.</p>
+    ${selection.diagnostic.map(d=>`<details><summary>${escape(d.requirement)} · ${escape(labels[d.status])} · ${escape(priorities[d.priority])}</summary>
+      <p class="hint">Trecho da vaga: ${escape(d.quote)}</p><p>${escape(d.note)}</p>
+      ${d.evidence.length ? list(d.evidence.map(e=>e.text)) : ''}</details>`).join('')}
+    ${selection.audit?.length ? '<h3>Auditoria e pontos de atenção</h3>'+list(selection.audit) : ''}</section>`;
+}
+
+function versionHistory(selection) {
+  if (!selection?.history?.length) return '';
+  return `<section><h3>Histórico de versões</h3>${selection.history.map(v=>`<details>
+    <summary>Versão ${escape(v.version)} · ${v.savedAt ? escape(new Date(v.savedAt).toLocaleString('pt-BR')) : 'anterior'}</summary>
+    <p>${escape(v.summary)}</p>
+    ${(v.experienceSnapshot ?? []).map(item=>`<p><strong>${escape(item.title)} · ${escape(item.company)}</strong></p>${list(v.adaptations?.find(a=>a.id===item.id)?.bullets.map(b=>b.text) ?? experienceBullets(item))}`).join('')}
+    <p class="hint">${escape((v.skills ?? []).join(', '))}</p></details>`).join('')}</section>`;
 }
 
 function pdfReportText(report) {
@@ -623,7 +655,7 @@ function alerts() {
         <div class="channels"><h2>Notificações</h2>
           <label><input type="checkbox" id="alert-in-app" ${draft.inApp ? 'checked' : ''}>Dentro do Radar</label>
         </div>
-        <p class="small muted">A aderência mínima vale para os alertas. A busca na Gupy mostra as vagas que correspondem aos outros filtros.</p>
+        <p class="small muted">A aderência mínima vale para os alertas. Vagas automáticas sem diagnóstico ficam sem pontuação; use 0% para receber todas as oportunidades dos outros filtros.</p>
       </aside>
     </div>
     <section class="panel discovery-results" aria-labelledby="gupy-results">
@@ -870,7 +902,7 @@ function prepareResumePrompt(id) {
 
   const field = content.querySelector('#resume-copy-text');
   field.value = buildResumePrompt(profile, job, skills,
-    content.querySelector('#resume-instructions').value, resumeDescriptionDrafts.get(id));
+    content.querySelector('#resume-instructions').value, content.querySelector('#resume-job-description')?.value ?? '');
   content.querySelector('#resume-prompt-output').hidden = false;
   content.querySelector('[data-action="prepare-resume-prompt"]').setAttribute('aria-expanded', 'true');
   content.querySelector('#resume-copy-status').textContent = '';
@@ -896,7 +928,8 @@ function importResumeAnswer(form) {
   if (!findJob(id)) return;
   const answer = form.querySelector('#resume-answer');
   try {
-    const suggestion = parseResumeAnswer(answer.value, id, data.profile, professionalSkills());
+    const suggestion = parseResumeAnswer(answer.value, id, data.profile, professionalSkills(), findJob(id), content.querySelector('#resume-job-description')?.value ?? '');
+    suggestion.fullDescription = content.querySelector('#resume-job-description')?.value.trim() ?? '';
     resumeSuggestions.set(id, suggestion);
     form.querySelector('#resume-answer-error').textContent = '';
     answer.removeAttribute('aria-invalid');
@@ -918,15 +951,37 @@ function editResume(id) {
   const selectedIds = new Set(suggestion?.selected ?? existing.experiences.map(item => item.id));
   const choices = data.profile.experiences.map(item => `<label><input type="checkbox" name="experience" value="${escape(item.id)}" ${selectedIds.has(item.id) ? 'checked' : ''}>${escape(item.title + ' · ' + item.company)}</label>`).join('');
   const imported = suggestion?.source === 'chatgpt';
+  const adaptations = selection.adaptations ?? [];
+  const compare = adaptations.map((a,i)=>{
+    const xp=byId(data.profile.experiences,a.id);
+    if (!xp) return '';
+    return `<section><h3>${escape(xp.title)} · ${escape(xp.company)}</h3><p class="hint">Fontes do perfil</p>${list([...new Set(a.bullets.flatMap(b=>b.sources))])}${input('Atividades adaptadas (uma por linha)', 'adaptation_'+i, a.bullets.map(b=>b.text).join('\n'), {type:'textarea'})}</section>`;
+  }).join('');
   const title = imported ? 'Revisar sugestão do ChatGPT' : suggestion ? 'Revisar sugestão do Sol 6.2' : 'Revisar currículo';
   openDialog(title, `<div class="fields">
     ${input('Resumo profissional', 'summary', selection.summary, { type: 'textarea' })}
     <div><h3>Experiências</h3><div class="choices">${choices || '<p class="hint">Cadastre experiências no seu perfil.</p>'}</div></div>
     ${input('Competências', 'skills', selection.skills.join(', '), { placeholder: 'Separe por vírgula' })}
+    ${diagnosticPanel(selection)}${compare}
+    ${adaptations.length ? '<label><input type="checkbox" name="confirmFacts" required> Revisei as atividades e confirmo que refletem minhas experiências reais.</label>' : ''}
   </div>`, 'Salvar versão', (fields, form) => {
     keepOpportunity(job);
-    data.resumes[id] = { summary: fields.summary, selected: new FormData(form).getAll('experience'),
-      skills: commaList(fields.skills), version: (existing.version ?? 1) + 1 };
+    const selected = new FormData(form).getAll('experience');
+    const previous = data.resumes[id];
+    const history = previous ? [{...previous,history:undefined,experienceSnapshot:previous.experienceSnapshot ?? data.profile.experiences.filter(item=>previous.selected.includes(item.id))}, ...(previous.history ?? [])].slice(0,10) : [];
+    const reviewed = adaptations.map((a,i)=>{
+      const original = a.bullets.map(b=>b.text).join('\n');
+      const edited = fields['adaptation_'+i] ?? original;
+      if (edited === original) return a;
+      return {...a, bullets:lineList(edited).map(text=>({text,sources:[...new Set(a.bullets.flatMap(b=>b.sources))],manuallyEdited:true}))};
+    }).filter(a=>selected.includes(a.id) && a.bullets.length);
+    data.resumes[id] = { summary: fields.summary, selected,
+      skills: commaList(fields.skills), version: (previous?.version ?? 0) + 1,
+      savedAt: Date.now(), history, adaptations: reviewed,
+      diagnostic: selection.diagnostic ?? [], audit: selection.audit ?? [],
+      fullDescription: selection.fullDescription ?? existing.fullDescription ?? '',
+      promptVersion: selection.promptVersion,
+      experienceSnapshot: data.profile.experiences.filter(item=>selected.includes(item.id)) };
     resumeSuggestions.delete(id);
     if (imported) resumeAnswerDrafts.delete(id);
     commit('Versão do currículo salva.');
