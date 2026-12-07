@@ -2,7 +2,7 @@ import { initialData, levels, models, stages } from './data.js';
 import { createPdf } from './pdf.js';
 import { validateResumePdf } from './pdf-validation.js';
 import { recoverWorkspace } from './legacy.js';
-import { buildResumePrompt, defaultResumePrompt, parseResumeAnswer, resumeAnswerLimit, resumeInstructionsLimit, diagnosticScore, analyzeLocalJob, localResume, rolesFromProfile } from './resume-prompt.js';
+import { buildResumePrompt, defaultResumePrompt, parseResumeAnswer, resumeAnswerLimit, resumeInstructionsLimit, diagnosticScore, analyzeLocalJob, localResume, rolesFromProfile, marketIntelligence, auditResume } from './resume-prompt.js';
 
 const content = document.querySelector('main');
 const navigation = document.querySelector('#main-nav');
@@ -46,7 +46,12 @@ const newId = () => crypto.randomUUID();
 const pageSize = 5;
 
 let data = initialData();
-let discovery = { jobs: [], checkedAt: null };
+let discovery = { jobs: [], checkedAt: null, sources: {} };
+let discoveryError='';
+let lastAutoAttempt=0;
+const liveRefreshInterval=5*60_000;
+let marketCache=null;
+let auditCache=null;
 let searching = false;
 let verifyingPdf = false;
 let pdfReport;
@@ -222,7 +227,7 @@ function jobTable(jobs) {
       const score = scoreJob(job);
       return `<tr>
         <td><a class="job-title link-button" href="${jobUrl(job.id)}">${escape(job.title)}</a><span class="job-company">${escape(job.company)}</span></td>
-        <td class="muted">${escape(job.source)}</td><td>${escape(job.model)}</td>
+        <td class="muted">${escape(job.source)}${job.cachedSource?'<span class="job-company small">Última consulta válida</span>':''}</td><td>${escape(job.model)}</td>
         <td class="fit">${score === null ? '—' : score + '%'}</td><td class="muted">${publicationDate(job)!==null?elapsed(publicationDate(job)):'Não informada'}</td>
         <td><a class="link-button" href="${jobUrl(job.id)}" aria-label="Ver vaga de ${escape(job.title + ' na ' + job.company)}">Ver vaga</a></td>
       </tr>`;
@@ -256,6 +261,7 @@ function dashboard() {
       </div></div>
       <a href="#alertas" class="link-button small">${alertMatches().length} alertas no Radar</a>
     </div>
+    ${liveFeedPanel()}
     <div class="section-row recent-head"><h2>Oportunidades recentes</h2><a href="#vagas" class="link-button">Ver todas as vagas</a></div>
     ${jobTable(jobs.slice(0, 4))}`;
 }
@@ -282,7 +288,7 @@ function explore() {
       </div>
       <div class="filter-grid">${fields.map(([name, label, values]) => `<select name="${name}" aria-label="${label}" data-filter>${options(values, filters[name])}</select>`).join('')}</div>
       <p class="hint publication-hint">O período considera a data de publicação na fonte, não a data de cadastro no Radar. Vagas sem data ficam fora dos filtros de período. Atualize a busca para recuperar datas de vagas antigas.</p>
-    </section><div id="job-results">${results()}</div>`;
+    </section>${liveFeedPanel()}<div id="job-results">${results()}</div>`;
 }
 
 function results() {
@@ -564,6 +570,29 @@ function resumeAssistant(job) {
   </section>`;
 }
 
+function resumeAuditPanel(job,selection,rows){
+ const currentJob={...job,description:initialJobDescription(job,selection.fullDescription??'')};
+ const key=JSON.stringify([data.profile,currentJob.description,currentJob.requirements,currentJob.duties,selection,rows]);
+ if(auditCache?.key!==key)auditCache={key,value:auditResume(data.profile,currentJob,selection,professionalSkills(),rows)};
+ const report=auditCache.value;
+ const priorities={obrigatorio:'Obrigatório',desejavel:'Desejável',nao_especificado:'Não especificado'};
+ const keywordRows=report.keywords.map(k=>{
+  const status=k.profileStatus==='nao_demonstrado'?(k.present?'Sem evidência no perfil':'Não demonstrado no perfil'):!k.present?'Ausente no currículo':k.profileStatus==='parcial'?'Validar nível de domínio':'Presente com evidência';
+  return '<tr><td><strong>'+escape(k.name)+'</strong><p class="small muted">'+escape(priorities[k.priority])+'</p></td><td>'+escape(status)+'</td><td>'+escape(k.evidence||'Não há evidência direta localizada.')+'</td></tr>';
+ }).join('');
+ const gapItems=report.gaps.map(k=>k.name+(k.present?' — revisar alegação existente':' — não inclua sem comprovação'));
+ return '<section class="panel market-panel resume-audit"><header class="section-row"><div><h2>Auditoria de currículo</h2><p class="hint">Compare o conteúdo atual com os requisitos da vaga e as evidências do seu perfil, antes de exportar.</p></div><a class="link-button" href="#perfil">Revisar perfil ›</a></header>'+
+ '<div class="audit-stats">'+[['Cobertura de palavras-chave',report.keywordCoverage===null?'—':report.keywordCoverage+'%'],['Omissões com referência',report.omissions.length],['Termos sem evidência',report.gaps.length],['Possíveis repetições',report.duplicates.length]].map(([l,v])=>'<div><span class="small muted">'+escape(l)+'</span><strong>'+escape(String(v))+'</strong></div>').join('')+'</div>'+
+ '<p class="hint">A cobertura é a proporção dos termos reconhecidos que aparecem no currículo; não é uma nota oficial de ATS. Termos ausentes do perfil não devem ser inventados.</p>'+
+ '<details open><summary>Palavras-chave e lacunas · '+report.totalKeywords+'</summary>'+(report.keywords.length?'<div class="market-table audit-table"><table><thead><tr><th>Competência</th><th>Situação</th><th>Evidência do perfil</th></tr></thead><tbody>'+keywordRows+'</tbody></table></div>':'<p class="hint">Não há termos reconhecidos na descrição disponível. Complemente o anúncio.</p>')+'</details>'+
+ '<details '+(report.omissions.length?'open':'')+'><summary>Oportunidades de melhoria · '+report.omissions.length+'</summary>'+(report.omissions.length?'<p class="hint">Só adicione quando a evidência comprovar o requisito.</p>'+list(report.omissions.map(k=>k.name+' — '+k.evidence)):'<p class="hint">Não foram localizadas omissões entre as competências reconhecidas com referência no perfil.</p>')+'</details>'+
+ '<details><summary>Competências sem evidência · '+report.gaps.length+'</summary>'+(gapItems.length?list(gapItems):'<p class="hint">Nenhuma lacuna identificada entre os termos reconhecidos.</p>')+'</details>'+
+ '<details '+(report.underexplored.length?'open':'')+'><summary>Experiências pouco exploradas · '+report.underexplored.length+'</summary>'+(report.underexplored.length?'<p class="hint">Trechos reais do perfil que podem reforçar esta vaga. Confira o contexto antes de incluir.</p>'+report.underexplored.map(x=>'<div class="audit-evidence"><strong>'+escape(x.title+' · '+x.company)+'</strong><p class="small muted">'+escape(x.related.join(' · '))+'</p><p>'+escape(x.text)+'</p></div>').join(''):'<p class="hint">Nenhuma atividade relevante omitida foi identificada.</p>')+'</details>'+
+ '<details '+(report.duplicates.length?'open':'')+'><summary>Informações repetidas · '+report.duplicates.length+'</summary>'+(report.duplicates.length?report.duplicates.map(x=>'<div class="audit-evidence"><p><strong>'+escape(x.first.title)+'</strong> · '+escape(x.first.text)+'</p><p><strong>'+escape(x.second.title)+'</strong> · '+escape(x.second.text)+'</p></div>').join(''):'<p class="hint">Nenhuma repetição significativa entre atividades foi identificada.</p>')+'</details>'+
+ '<details><summary>Estrutura e legibilidade</summary><ul class="pdf-checks">'+report.checks.map(c=>'<li class="'+(c.passed?'positive':'warning')+'">'+(c.passed?'Verificado':'Revisar')+' · '+escape(c.label)+(c.passed?'':' — '+escape(c.detail))+'</li>').join('')+'</ul><p class="hint">A leitura real do PDF é verificada separadamente abaixo, incluindo texto extraído, ordem e coluna única.</p></details>'+
+ '<div class="action-row">'+button('Revisar conteúdo','review-resume','secondary',job.id)+button('Verificar leitura do PDF','verify-resume-pdf','secondary',job.id)+'</div></section>';
+}
+
 function resume(job) {
   if (!job) return page('Currículos', 'Prepare um currículo a partir do seu perfil profissional.') +
     '<section class="panel resume-picker"><h2>Selecione uma oportunidade</h2><p class="hint">Abra uma vaga e gere um currículo com as suas experiências.</p><a class="button primary" href="#vagas">Explorar vagas</a></section>';
@@ -573,7 +602,7 @@ function resume(job) {
   const blocks = resumeBlocks(selection);
   const summary = blocks.find(([heading]) => heading === 'Resumo profissional');
   const report = pdfReport?.jobId === job.id && pdfReport.content === JSON.stringify(resumeRows(selection)) ? pdfReport : null;
-  return page('Preparar currículo', subtitle) + automaticResumePanel(job,selection) + `<details class="manual-ats"><summary>Opções avançadas · ChatGPT manual</summary>${resumeAssistant(job)}</details>` + `<div class="two-col resume-grid">
+  return page('Preparar currículo', subtitle) + automaticResumePanel(job,selection) + resumeAuditPanel(job,selection,resumeRows(selection)) + `<details class="manual-ats"><summary>Opções avançadas · ChatGPT manual</summary>${resumeAssistant(job)}</details>` + `<div class="two-col resume-grid">
     <section class="panel resume-controls"><h2>Conteúdo selecionado</h2><p class="hint">Revise as evidências utilizadas para esta vaga.</p><hr class="rule">
       <h3>Experiências</h3>
       ${selection.experiences.length ? list(selection.experiences.map(item => item.title), 'checklist') : '<p class="hint">Nenhuma experiência selecionada.</p>'}
@@ -657,13 +686,29 @@ function alertMatches() {
 }
 
 function automaticSearchEnabled() {
-  return data.alerts.active && data.alerts.inApp && data.alerts.roles.length > 0;
+  return Boolean((data.alerts.roles?.length||rolesFromProfile(data.profile).length)&&enabledSources(data.alerts).length);
 }
 
 function discoveryStatus() {
-  if (!discovery.checkedAt) return 'Escolha um cargo e clique em Buscar em todas as fontes.';
-  const checked = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).format(discovery.checkedAt);
-  return 'Última busca em ' + checked;
+  if(searching)return 'Consultando as fontes…';
+  if(!discovery.checkedAt)return discoveryError||'Aguardando primeira consulta.';
+  const format=value=>new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short'}).format(value);
+  const attempt='Última consulta: '+format(discovery.checkedAt);
+  const success=discovery.lastSuccessAt&&discovery.lastSuccessAt!==discovery.checkedAt?' · Último resultado válido: '+format(discovery.lastSuccessAt):'';
+  return attempt+success+(discoveryError?' · '+discoveryError:discovery.partial?' · Algumas fontes indisponíveis':'');
+}
+function liveFeedPanel(){
+ const stats=Object.values(discovery.sources??{});
+ const healthy=stats.filter(v=>v.ok>0).length;
+ return `<section class="panel feed-panel"><div class="section-row"><div><h2>Atualização das vagas</h2><p class="hint" id="feed-status" aria-live="polite">${escape(discoveryStatus())}</p></div>${searchButton('secondary')}</div><p class="small muted">Busca automática a cada 5 minutos com o Radar aberto. Uma consulta diária programada também mantém o catálogo atualizado quando o Radar está fechado. ${stats.length?healthy+' de '+stats.length+' fontes responderam na última consulta.':''} <a href="#alertas" class="link-button">Ver status das fontes ›</a></p></section>`;
+}
+async function checkLiveFeed(){
+ if(!ready||searching||document.hidden||!automaticSearchEnabled())return;
+ const now=Date.now();
+ if(now-lastAutoAttempt<liveRefreshInterval)return;
+ if(discovery.checkedAt&&now-discovery.checkedAt<liveRefreshInterval)return;
+ lastAutoAttempt=now;
+ await refreshJobs({announce:false});
 }
 
 function searchButton(kind = 'primary') {
@@ -684,7 +729,8 @@ async function readDiscovery() {
 async function refreshJobs({ announce = true, useDraft = false, fromProfile = false } = {}) {
   if (searching) return;
   const base = useDraft && route === 'alertas' ? alertDraft : data.alerts;
-  const criteria = fromProfile ? {...base,roles:rolesFromProfile(data.profile).length?rolesFromProfile(data.profile):base.roles} : base;
+  const profileRoles=rolesFromProfile(data.profile);
+  const criteria={...base,roles:fromProfile&&profileRoles.length?profileRoles:base.roles?.length?base.roles:profileRoles};
   if (!criteria.roles.length) {
     if (announce) {
       location.hash = '#alertas';
@@ -693,9 +739,11 @@ async function refreshJobs({ announce = true, useDraft = false, fromProfile = fa
     return;
   }
   searching = true;
+  discoveryError='';
   const initiatingRoute = route;
   const initiatingButton = document.activeElement?.dataset?.action;
   const updateButtons = () => {
+    const status=content.querySelector('#feed-status');if(status)status.textContent=discoveryStatus();
     for (const element of content.querySelectorAll('[data-action="search-jobs"]')) {
       element.disabled = searching;
       element.textContent = searching ? 'Buscando…' : 'Buscar em todas as fontes';
@@ -709,19 +757,25 @@ async function refreshJobs({ announce = true, useDraft = false, fromProfile = fa
     const response = await fetch('./api/discovery', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roles, models, levels, city, sources, boards, boardsVersion:2 })
+      body: JSON.stringify({ roles, models, levels, city, sources, boards, boardsVersion:2, force:announce })
     });
     result = await response.json();
     if (!response.ok) throw new Error(result.error);
     discovery = result;
+    if(result.status==='unavailable')discoveryError='Fontes indisponíveis; os últimos resultados são exibidos quando disponíveis.';
+    if(result.status==='busy')discoveryError='Há uma atualização em andamento.';
   } catch (error) {
-    if (announce) message(error.message || 'A busca está indisponível. Tente novamente em instantes.');
+    discoveryError=error.message || 'Não foi possível atualizar as vagas.';
+    if (announce) message(discoveryError);
     return;
   } finally {
     searching = false;
     updateButtons();
   }
-  if ((route === initiatingRoute || fromProfile && route==='vagas') && ['visao-geral', 'vagas', 'alertas'].includes(route)) render();
+  if (!dialog.open&&['visao-geral','vagas','alertas','mercado','configuracoes'].includes(route)&&!(route==='vagas'&&location.hash.includes('/'))) {
+    if(route==='vagas'&&document.activeElement?.matches('[data-filter]')) updateResults();
+    else if(route!=='alertas'||announce)render();
+  }
   if (!announce) return;
   if (result.status === 'busy') {
     message('Já há uma busca em andamento. Confira o Radar em instantes.');
@@ -732,6 +786,8 @@ async function refreshJobs({ announce = true, useDraft = false, fromProfile = fa
     content.querySelector(selector)?.focus();
   }
   const total = result.jobs.length;
+  if(result.status==='unavailable'){message('Não foi possível consultar as fontes; últimos dados preservados.');return;}
+  if(result.status==='cached'){message('Consulta recente: resultados recuperados do cache.');return;}
   if(Object.values(result.sources??{}).some(s=>s.failed)){message(total+' vagas encontradas · algumas fontes não responderam. Veja Meus alertas.');return;}
   if (!total) message('Nenhuma vaga foi encontrada nas fontes consultadas com estes filtros.');
   else message(total === 1 ? '1 vaga encontrada.' : total + ' vagas encontradas.');
@@ -812,45 +868,20 @@ function opportunityLinks(jobs) {
 }
 
 function market() {
-  const jobs = jobsByDate();
-  const analyzed = jobs.filter(j=>data.resumes[j.id]?.diagnostic?.length);
-  const counts = new Map();
-  for (const job of analyzed) {
-    const unique = new Map(data.resumes[job.id].diagnostic.map(d=>[normalized(d.requirement),d]));
-    for (const [key,d] of unique) {
-      const item = counts.get(key) ?? {name:d.requirement,total:0,required:0};
-      item.total++;
-      if (d.priority==='obrigatorio') item.required++;
-      counts.set(key,item);
-    }
-  }
-  const ranked = [...counts.values()].sort((a,b)=>b.total-a.total || a.name.localeCompare(b.name,'pt-BR')).slice(0,30);
-  const batch = marketSample(jobs);
-  return page('Inteligência de mercado','Identifique padrões entre oportunidades reais do seu Radar, sem uma API de IA.') +
-    `<div class="market-grid">
-      <section class="panel market-panel" aria-labelledby="market-requirements">
-        <header><h2 id="market-requirements">Requisitos recorrentes</h2>
-          ${jobs.length ? `<p class="hint">${analyzed.length} de ${jobs.length} ${jobs.length === 1 ? 'vaga ativa' : 'vagas ativas'} com diagnóstico.</p>` : ''}
-        </header>
-        ${ranked.length ? `<div class="market-table"><table>
-          <thead><tr><th scope="col">Requisito</th><th scope="col">Vagas analisadas</th><th scope="col">Obrigatório</th></tr></thead>
-          <tbody>${ranked.map(r=>`<tr><td>${escape(r.name)}</td><td>${r.total} de ${analyzed.length} · ${Math.round(r.total/analyzed.length*100)}%</td><td>${r.required}</td></tr>`).join('')}</tbody>
-        </table></div><p class="hint">Percentuais sobre as vagas analisadas. Os requisitos são agrupados por nome.</p>` :
-          `<div class="market-empty"><h3>${jobs.length ? 'Nenhum diagnóstico importado' : 'Nenhuma vaga ativa'}</h3>
-            <p class="hint">${jobs.length ? 'Importe a análise de uma vaga em Currículos para ver os requisitos mais frequentes.' : 'Encontre vagas para montar sua primeira análise ou importe o backup do Radar anterior.'}</p>
-            <div class="action-row"><a class="button secondary" href="${jobs.length ? '#curriculos' : '#vagas'}">${jobs.length ? 'Abrir currículos' : 'Explorar vagas'}</a>
-              ${jobs.length ? '' : '<a class="link-button" href="/importar">Importar backup</a>'}</div></div>`}
-      </section>
-      <section class="panel market-panel" aria-labelledby="market-comparison">
-        <header><h2 id="market-comparison">Comparar vagas com o ChatGPT</h2>
-          <p class="hint">Compare os requisitos de até 20 vagas recentes com as competências do seu perfil.</p>
-        </header>
-        ${batch.length ? `<p class="market-count">${batch.length} ${batch.length === 1 ? 'vaga na amostra' : 'vagas na amostra'}</p>
-          <div class="action-row"><button class="button primary" data-action="market-prompt">Copiar prompt de mercado</button><a class="button secondary" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Abrir ChatGPT</a></div>
-          <label class="field" id="market-prompt-field" hidden>Prompt para análise comparativa<textarea id="market-prompt" readonly rows="6"></textarea></label>` :
-          '<div class="market-empty"><p class="hint">Assim que houver vagas com descrição ou requisitos, o prompt de comparação ficará disponível aqui.</p></div>'}
-      </section>
-    </div>`;
+ const jobs=jobsByDate().map(j=>({...j,description:initialJobDescription(j,data.resumes[j.id]?.fullDescription??'')}));
+ const key=JSON.stringify([data.profile,jobs]);
+ if(marketCache?.key!==key)marketCache={key,value:marketIntelligence(data.profile,jobs,professionalSkills())};
+ const m=marketCache.value;
+ const batch=marketSample(jobs);
+ const ranked=m.ranked.slice(0,35),gaps=m.gaps.slice(0,18);
+ const dataTable=ranked.length?'<div class="market-table"><table><thead><tr><th>Competência</th><th>Vagas</th><th>Obrigatória</th><th>Empresas</th></tr></thead><tbody>'+ranked.map(r=>'<tr><td><strong>'+escape(r.name)+'</strong><div class="market-meter"><span style="width:'+r.percent+'%"></span></div></td><td>'+r.total+' · '+r.percent+'%</td><td>'+r.required+'</td><td>'+r.companies+'</td></tr>').join('')+'</tbody></table></div>':'<div class="market-empty"><p class="hint">Assim que houver anúncios com competências reconhecidas, os padrões aparecerão aqui automaticamente.</p><a class="button secondary" href="#vagas">Explorar vagas</a></div>';
+ return page('Inteligência de mercado','Entenda o que as empresas estão pedindo e compare com as suas evidências profissionais.')+
+ liveFeedPanel()+'<section class="metrics market-metrics" aria-label="Cobertura da análise">'+[['Vagas no catálogo',m.total,'Vagas ativas sem duplicidade de link'],['Com descrição',m.withDescription,'Anúncios com conteúdo ou requisitos'],['Analisadas',m.analyzed,'Vagas com competências reconhecidas'],['Competências recorrentes',m.ranked.length,'Termos distintos identificados']].map(([l,v,d])=>'<div class="panel metric"><p class="metric-label">'+l+'</p><strong class="metric-value">'+v+'</strong><p class="small muted">'+d+'</p></div>').join('')+'</section>'+
+ '<div class="market-grid"><section class="panel market-panel"><header><h2>Competências mais exigidas</h2><p class="hint">Frequência sobre '+m.analyzed+' vagas com competências reconhecidas. Cada termo conta uma vez por vaga.</p></header>'+dataTable+'<p class="hint">As exigências são extraídas por regras e sinônimos. “Obrigatória” indica menção na seção de requisitos; não garante que a empresa use o termo como critério eliminatório.</p></section>'+
+ '<section class="panel market-panel"><header><h2>O que desenvolver</h2><p class="hint">Ordenado pela frequência e pela ausência ou insuficiência de evidência no seu perfil.</p></header>'+
+ (gaps.length?gaps.map(r=>'<div class="market-gap"><div class="section-row"><strong>'+escape(r.name)+'</strong><span class="small muted">'+r.total+' vagas · '+r.percent+'%</span></div><p class="small">'+r.gap+' sem evidência · '+r.partial+' a confirmar · '+r.required+' obrigatórias</p><p class="hint">'+(r.gap?'Busque exemplos reais de aplicação ou desenvolva a competência antes de adicioná-la.':'Registre evidências mais específicas ou confirme o nível de domínio.')+'</p></div>').join(''):'<div class="market-empty"><p class="hint">'+(m.analyzed?'Não foram identificadas lacunas nas competências reconhecidas.':'A análise precisa de vagas com requisitos disponíveis.')+'</p></div>')+'<a class="button secondary" href="#perfil">Atualizar meu perfil</a></section></div>'+
+ '<section class="panel market-panel market-advanced"><details><summary>Comparação avançada com o ChatGPT (opcional)</summary><p class="hint">A análise principal não depende de IA externa.</p>'+
+ (batch.length?'<div class="action-row"><button class="button secondary" data-action="market-prompt">Copiar prompt de mercado</button><a class="link-button" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Abrir ChatGPT</a></div><label class="field" id="market-prompt-field" hidden>Prompt para análise comparativa<textarea id="market-prompt" readonly rows="6"></textarea></label>':'<p class="hint">Aguardando anúncios.</p>')+'</details></section>';
 }
 
 function marketSample(jobs) {
@@ -879,7 +910,8 @@ function sourceStatus(source){
  const status=discovery.sources?.[source];
  if(!status&&source==='Eightfold'&&enabledSources(data.alerts).includes(source))return 'Experimental · aguardando consulta';
  if(!status)return enabledSources(data.alerts).includes(source)?'Aguardando consulta':'Desativada';
- return status.failed ? (status.ok?'Consulta parcial · '+status.count+' resultados':'Fonte indisponível na última busca') : 'Consulta concluída · '+status.count+' resultados';
+ const label=status.failed?(status.ok?'Consulta parcial · '+status.count+' resultados':'Fonte indisponível na última busca'):'Consulta concluída · '+status.count+' resultados';
+ return label+(status.lastSuccessAt?' · '+new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short'}).format(status.lastSuccessAt):'');
 }
 function sourcePanel(){
  return `<section class="panel settings-panel"><h2>Fontes de oportunidades</h2><p class="hint">Escolha as fontes para a busca e os alertas. As páginas de carreira consultam apenas as empresas acompanhadas.</p>
@@ -1325,7 +1357,7 @@ function resumeRows(selection) {
   return rows;
 }
 
-async function exportResume(id) {
+async function exportResume(id, {downloadFile=true}={}) {
   if (verifyingPdf) return;
   const job = findJob(id);
   if (!job) return;
@@ -1361,8 +1393,8 @@ async function exportResume(id) {
       message('O conteúdo foi alterado. Exporte a versão atual para verificá-la.');
       return;
     }
-    download(file, 'curriculo-' + (name || 'radar') + '.pdf');
-    message('PDF verificado e pronto para download.');
+    if(downloadFile)download(file, 'curriculo-' + (name || 'radar') + '.pdf');
+    message(downloadFile?'PDF verificado e pronto para download.':'Leitura do PDF verificada. Confira os resultados da auditoria.');
   } catch {
     pdfReport = { content: contents, jobId: id };
     message('Não foi possível verificar o PDF. Tente novamente.');
@@ -1412,7 +1444,7 @@ const actions = {
     content.querySelector('[data-action="profile-tab"][aria-pressed="true"]')?.focus();
   },
   'profile-save': () => saveProfile(), experience: editExperience, evidence: addEvidence,
-  resume: autoResume, 'auto-resume':autoResume, 'search-profile-jobs': () => { filters.order='fit'; filters.query=''; filters.minimum=''; if(route!=='vagas')location.hash='#vagas'; void refreshJobs({fromProfile:true}); }, 'generate-resume': generateResume, 'review-resume': editResume, 'export-resume': exportResume,
+  resume: autoResume, 'auto-resume':autoResume, 'search-profile-jobs': () => { filters.order='fit'; filters.query=''; filters.minimum=''; if(route!=='vagas')location.hash='#vagas'; void refreshJobs({fromProfile:true}); }, 'generate-resume': generateResume, 'review-resume': editResume, 'export-resume': id=>exportResume(id), 'verify-resume-pdf': id=>exportResume(id,{downloadFile:false}),
   'choose-resume-file': () => content.querySelector('#resume-json-file')?.click(),
   'prepare-resume-prompt': prepareResumePrompt, 'copy-resume-prompt': copyResumePrompt, 'market-prompt': copyMarketPrompt,
   'save-resume-prompt': () => {
@@ -1600,9 +1632,7 @@ async function initialize() {
     await Promise.all([readDiscovery(), readResumeGenerationStatus()]);
     if (syncStatus.textContent === 'Carregando…') syncStatus.textContent = 'Espaço pessoal';
     render();
-    if (automaticSearchEnabled() && (!discovery.checkedAt || Date.now() - discovery.checkedAt >= 2 * 60 * 60_000)) {
-      void refreshJobs({ announce: false });
-    }
+    void checkLiveFeed();
   } catch {
     syncStatus.textContent = 'Conexão indisponível';
     content.innerHTML = page('Não foi possível carregar o Radar', 'Recarregue a página para tentar novamente.') +
@@ -1611,4 +1641,7 @@ async function initialize() {
   }
 }
 
+window.setInterval(()=>{void checkLiveFeed();},30_000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)void checkLiveFeed();});
+window.addEventListener('focus',()=>{void checkLiveFeed();});
 void initialize();
