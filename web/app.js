@@ -44,6 +44,7 @@ let searching = false;
 let verifyingPdf = false;
 let pdfReport;
 let aiConfigured = false;
+let aiViaGateway = false;
 let generatingResume = false;
 const resumeSuggestions = new Map();
 let revision = 0;
@@ -420,7 +421,9 @@ function resume(job) {
         </button>
       </div>
       <p class="hint resume-ai-caption">${aiConfigured
-        ? 'Ao gerar com IA, o Radar envia à OpenAI os dados profissionais e a descrição da vaga. Modelo Sol 6.2 com esforço extra alto.'
+        ? (aiViaGateway
+          ? 'Ao gerar com IA, a Vercel encaminha à OpenAI os dados profissionais e a descrição da vaga.'
+          : 'Ao gerar com IA, o Radar envia à OpenAI os dados profissionais e a descrição da vaga.') + ' Modelo Sol 6.2 com esforço extra alto.'
         : 'A geração com Sol 6.2 aguarda a conexão com a API da OpenAI.'}</p>
     </section>
     <section class="panel preview" aria-label="Prévia do documento">Prévia do documento
@@ -799,7 +802,11 @@ function editResume(id) {
 async function readResumeGenerationStatus() {
   try {
     const response = await fetch('./api/resume', { cache: 'no-store' });
-    if (response.ok) aiConfigured = (await response.json()).configured === true;
+    if (response.ok) {
+      const status = await response.json();
+      aiConfigured = status.configured === true;
+      aiViaGateway = status.viaGateway === true;
+    }
   } catch {
     aiConfigured = false;
   }

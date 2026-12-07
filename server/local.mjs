@@ -45,7 +45,8 @@ createServer(async (input, output) => {
       return;
     }
     const response = await worker.fetch(new Request(url, { method, headers, body, duplex: 'half' }), {
-      DB, OPENAI_API_KEY: process.env.OPENAI_API_KEY
+      DB, OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      AI_GATEWAY_API_KEY: process.env.AI_GATEWAY_API_KEY
     });
     output.writeHead(response.status, Object.fromEntries(response.headers));
     output.end(Buffer.from(await response.arrayBuffer()));

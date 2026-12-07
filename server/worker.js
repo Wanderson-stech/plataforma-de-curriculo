@@ -139,8 +139,13 @@ function selectIndices(indices, options) {
 async function handleResume(request, env) {
   const userId = request.headers.get('oai-authenticated-user-id');
   if (!userId) return json({ error: 'Entre com sua conta para gerar um currículo.' }, 401);
-  const apiKey = env.OPENAI_API_KEY?.trim();
-  if (request.method === 'GET') return json({ configured: Boolean(apiKey), model: resumeModel, effort: 'xhigh' });
+  const directKey = env.OPENAI_API_KEY?.trim();
+  const gatewayKey = env.AI_GATEWAY_API_KEY?.trim();
+  const apiKey = directKey || gatewayKey;
+  const viaGateway = !directKey && Boolean(gatewayKey);
+  if (request.method === 'GET') {
+    return json({ configured: Boolean(apiKey), model: resumeModel, effort: 'xhigh', viaGateway });
+  }
   if (request.method !== 'POST') return json({ error: 'Método indisponível.' }, 405);
   if (request.headers.get('origin') !== new URL(request.url).origin) return json({ error: 'Origem inválida.' }, 403);
   if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
@@ -186,24 +191,33 @@ async function handleResume(request, env) {
       }))
     }
   };
-  const response = await fetch('https://api.openai.com/v1/responses', {
+  const endpoint = viaGateway ? 'https://ai-gateway.vercel.sh/v1/responses' : 'https://api.openai.com/v1/responses';
+  const model = viaGateway ? 'openai/' + resumeModel : resumeModel;
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
     signal: AbortSignal.timeout(90_000),
     body: JSON.stringify({
-      model: resumeModel, reasoning: { effort: 'xhigh' }, store: false,
+      model, reasoning: { effort: 'xhigh' }, store: false,
       max_output_tokens: 8000, instructions: resumeInstructions, input: JSON.stringify(brief),
-      text: { format: { type: 'json_schema', name: 'resume_suggestion', strict: true, schema: resumeSchema } }
+      text: { format: { type: 'json_schema', name: 'resume_suggestion', strict: true, schema: resumeSchema } },
+      ...(viaGateway ? { providerOptions: { gateway: { only: ['openai'], zeroDataRetention: true } } } : {})
     })
   });
   if (!response.ok) {
-    const unavailable = [401, 403, 404].includes(response.status);
-    return json({ error: unavailable
-      ? 'O projeto da OpenAI precisa de acesso ao GPT-6.2 Sol.'
-      : 'A OpenAI está indisponível para esta geração. Tente novamente.' }, 503);
+    if (viaGateway && response.status === 402) {
+      return json({ error: 'A Vercel recusou este uso. Verifique o saldo e o orçamento da chave.' }, 503);
+    }
+    if ([401, 403, 404].includes(response.status)) {
+      return json({ error: viaGateway
+        ? 'A chave da Vercel precisa de acesso ao GPT-6.2 Sol.'
+        : 'O projeto da OpenAI precisa de acesso ao GPT-6.2 Sol.' }, 503);
+    }
+    return json({ error: 'O serviço de IA está indisponível para esta geração. Tente novamente.' }, 503);
   }
   const generated = await response.json();
-  const modelMatches = generated.model === resumeModel || generated.model?.startsWith(resumeModel + '-');
+  const returnedModel = String(generated.model ?? '').replace(/^openai\//, '');
+  const modelMatches = /^gpt-6\.2-sol(?:-\d{4}-\d{2}-\d{2})?$/.test(returnedModel);
   const output = generated.output?.flatMap(item => item.type === 'message' ? item.content : [])
     .find(item => item.type === 'output_text')?.text;
   if (generated.status !== 'completed' || !modelMatches || !output) {
