@@ -2,7 +2,7 @@ import { initialData, levels, models, stages } from './data.js';
 import { createPdf } from './pdf.js';
 import { validateResumePdf } from './pdf-validation.js';
 import { recoverWorkspace } from './legacy.js';
-import { buildResumePrompt, defaultResumePrompt, parseResumeAnswer, resumeAnswerLimit, resumeInstructionsLimit, diagnosticScore } from './resume-prompt.js';
+import { buildResumePrompt, defaultResumePrompt, parseResumeAnswer, resumeAnswerLimit, resumeInstructionsLimit, diagnosticScore, analyzeLocalJob, localResume, rolesFromProfile } from './resume-prompt.js';
 
 const content = document.querySelector('main');
 const navigation = document.querySelector('#main-nav');
@@ -54,6 +54,8 @@ let aiConfigured = false;
 let aiViaGateway = false;
 let generatingResume = false;
 const resumeSuggestions = new Map();
+const automaticAnalysis = new Map();
+const generatingLocal = new Set();
 const resumeDescriptionDrafts = new Map();
 const jobDetails = new Map();
 const jobDetailPending = new Set();
@@ -159,11 +161,17 @@ function progress(value, label) {
 function scoreJob(job) {
   const diagnosis = diagnosticScore(data.resumes[job.id]?.diagnostic);
   if (diagnosis !== null) return diagnosis;
-  if (job.automatic) return null;
-  if (!job.skills?.length || !profileSkills().size) return null;
-  return Math.round(100 * matchedSkills(job).length / job.skills.length);
+  return diagnosticScore(localDiagnosis(job));
 }
 
+function localDiagnosis(job) {
+  const key=JSON.stringify([data.profile,job.description,job.requirements,job.duties,job.automatic?null:job.skills]);
+  const cached=automaticAnalysis.get(job.id);
+  if(cached?.key===key) return cached.diagnostic;
+  const diagnostic=analyzeLocalJob(data.profile,job,professionalSkills());
+  automaticAnalysis.set(job.id,{key,diagnostic});
+  return diagnostic;
+}
 function professionalSkills() {
   return [...new Set([
     ...commaList(data.profile.skills),
@@ -227,6 +235,7 @@ function dashboard() {
     ['Entrevistas', active.filter(item => item.stage === 'interview').length, 'Agendadas ou em avaliação']
   ];
   return page('Sua busca de carreira', 'Acompanhe as oportunidades encontradas e suas próximas ações.') + `
+    <section class="panel career-assistant"><div><h2>Vagas para meu perfil</h2><p class="hint">Busca na Gupy com os cargos do seu objetivo profissional e ordenação por aderência estimada.</p></div>${button('Buscar vagas compatíveis','search-profile-jobs')}</section>
     <section class="metrics" aria-label="Indicadores da busca de carreira">
       ${metrics.map(([label, value, description]) => `<div class="panel metric"><p class="metric-label">${label}</p><strong class="metric-value">${value}</strong><p class="small muted">${description}</p></div>`).join('')}
     </section>
@@ -255,7 +264,8 @@ function explore() {
         <input type="search" aria-label="Buscar por cargo, empresa ou palavra-chave" name="query" data-filter value="${escape(filters.query)}" placeholder="Buscar por cargo, empresa ou palavra-chave">
         <div class="action-row search-actions">
           ${button('Adicionar por link', 'import', 'secondary')}
-          ${searchButton()}
+          ${searchButton('secondary')}
+          ${button(searching ? 'Buscando…' : 'Buscar vagas para meu perfil', 'search-profile-jobs')}
         </div>
       </div>
       <div class="filter-grid">${fields.map(([name, label, values]) => `<select name="${name}" aria-label="${label}" data-filter>${options(values, filters[name])}</select>`).join('')}</div>
@@ -291,7 +301,7 @@ function detail(job) {
   if (!job) return page('Vaga indisponível', '') + '<a class="link-button" href="#vagas">Voltar para explorar vagas ›</a>';
   const score = scoreJob(job);
   const evidence = matchedSkills(job);
-  const diagnosis = data.resumes[job.id];
+  const diagnosis = data.resumes[job.id]?.diagnostic?.length ? data.resumes[job.id] : {diagnostic:localDiagnosis(job),source:'local'};
   const missing = (job.skills ?? []).filter(skill => !matchedSkills(job).includes(skill));
   const attention = !diagnosis?.diagnostic?.length && score !== null && missing.length ? 'Sem evidências para ' + missing.join(', ') + '.' : '';
   const saved = data.applications.find(item => item.jobId === job.id);
@@ -313,7 +323,7 @@ function detail(job) {
     <aside class="panel compatibility">
       <h2>Aderência ao seu perfil</h2>
       <strong class="score">${score === null ? '—' : score + '%'}</strong>
-      <p class="hint">${score === null ? 'Sem diagnóstico de requisitos. Prepare o currículo para analisar a aderência.' : 'Compatibilidade estimada com os requisitos analisados'}</p>
+      <p class="hint">${score === null ? 'Sem diagnóstico de requisitos. Prepare o currículo para analisar a aderência.' : 'Compatibilidade estimada com os requisitos identificados'}</p>
       ${progress(score ?? 0, 'Compatibilidade estimada')}
       <section><h3>${job.automatic ? 'Competências encontradas na descrição' : 'Requisitos com evidências'}</h3>
         ${evidence.length ? list(evidence, 'checklist') : '<p class="hint">Nenhuma evidência correspondente.</p>'}
@@ -412,7 +422,7 @@ function resumeBlocks(selection) {
     ['Resumo profissional', selection.summary],
     ['Formação', profile.formation],
     ['Competências', selection.skills.join(', ')],
-    ['Projetos e resultados', profile.projects],
+    ['Projetos e resultados', selection.projects ?? profile.projects],
     ['Certificações', profile.certifications],
     ['Idiomas', profile.languages]
   ].filter(([, value]) => value?.trim());
@@ -438,7 +448,15 @@ function descriptionStatus(job) {
   if (gupyDetailsAvailable(job)) return 'Descrição disponível preenchida automaticamente. Os detalhes da Gupy serão consultados.';
   return job.description ? 'Descrição cadastrada preenchida automaticamente.' : 'A fonte não disponibilizou descrição automática. Você pode acrescentar o texto aqui.';
 }
-async function enrichJobDescription(job) {
+const descriptionRequests=new Map();
+function enrichJobDescription(job) {
+  if(!job) return Promise.resolve();
+  if(descriptionRequests.has(job.id)) return descriptionRequests.get(job.id);
+  const request=loadJobDescription(job).finally(()=>descriptionRequests.delete(job.id));
+  descriptionRequests.set(job.id,request);
+  return request;
+}
+async function loadJobDescription(job) {
   if (!job || !gupyDetailsAvailable(job) || job.descriptionVerified || jobDetailPending.has(job.id) || jobDetails.has(job.id)) return;
   jobDetailPending.add(job.id);
   const updateStatus=()=>{
@@ -474,6 +492,16 @@ async function enrichJobDescription(job) {
     jobDetailPending.delete(job.id);
     updateStatus();
   }
+}
+function automaticResumePanel(job,selection) {
+  const calculated=selection.diagnostic?.length ? selection.diagnostic : localDiagnosis(job);
+  const score=diagnosticScore(calculated);
+  const met=calculated.filter(d=>d.status==='atendido').length;
+  const gaps=calculated.filter(d=>d.status==='nao_demonstrado').length;
+  return `<section class="panel career-assistant career-resume"><div><h2>Assistente de currículo ATS</h2><p class="hint">Analise o anúncio, priorize suas experiências reais e monte uma versão para revisar. Sem copiar prompts ou utilizar uma API paga.</p>
+    <div class="career-stats"><span><strong>${score===null?'—':score+'%'}</strong> aderência estimada</span><span><strong>${met}</strong> requisitos com evidência</span><span><strong>${gaps}</strong> a verificar</span></div>
+    <p class="hint">Análise local por regras, não uma nota oficial de ATS. A cobertura depende dos requisitos reconhecidos.</p></div>
+    <button type="button" class="button primary" data-action="auto-resume" data-id="${escape(job.id)}" ${generatingLocal.has(job.id)?'disabled':''}>${generatingLocal.has(job.id)?'Analisando vaga…':'Analisar e gerar currículo'}</button></section>`;
 }
 function resumeAssistant(job) {
   return `<section class="panel resume-assistant" data-job-id="${escape(job.id)}" aria-labelledby="resume-assistant-heading">
@@ -532,7 +560,7 @@ function resume(job) {
   const blocks = resumeBlocks(selection);
   const summary = blocks.find(([heading]) => heading === 'Resumo profissional');
   const report = pdfReport?.jobId === job.id && pdfReport.content === JSON.stringify(resumeRows(selection)) ? pdfReport : null;
-  return page('Preparar currículo', subtitle) + resumeAssistant(job) + `<div class="two-col resume-grid">
+  return page('Preparar currículo', subtitle) + automaticResumePanel(job,selection) + `<details class="manual-ats"><summary>Opções avançadas · ChatGPT manual</summary>${resumeAssistant(job)}</details>` + `<div class="two-col resume-grid">
     <section class="panel resume-controls"><h2>Conteúdo selecionado</h2><p class="hint">Revise as evidências utilizadas para esta vaga.</p><hr class="rule">
       <h3>Experiências</h3>
       ${selection.experiences.length ? list(selection.experiences.map(item => item.title), 'checklist') : '<p class="hint">Nenhuma experiência selecionada.</p>'}
@@ -640,9 +668,10 @@ async function readDiscovery() {
   }
 }
 
-async function refreshJobs({ announce = true, useDraft = false } = {}) {
+async function refreshJobs({ announce = true, useDraft = false, fromProfile = false } = {}) {
   if (searching) return;
-  const criteria = useDraft && route === 'alertas' ? alertDraft : data.alerts;
+  const base = useDraft && route === 'alertas' ? alertDraft : data.alerts;
+  const criteria = fromProfile ? {...base,roles:rolesFromProfile(data.profile).length?rolesFromProfile(data.profile):base.roles} : base;
   if (!criteria.roles.length) {
     if (announce) {
       location.hash = '#alertas';
@@ -678,7 +707,7 @@ async function refreshJobs({ announce = true, useDraft = false } = {}) {
     searching = false;
     updateButtons();
   }
-  if (route === initiatingRoute && ['visao-geral', 'vagas', 'alertas'].includes(route)) render();
+  if ((route === initiatingRoute || fromProfile && route==='vagas') && ['visao-geral', 'vagas', 'alertas'].includes(route)) render();
   if (!announce) return;
   if (result.status === 'busy') {
     message('Já há uma busca em andamento. Confira o Radar em instantes.');
@@ -1011,6 +1040,30 @@ function keepOpportunity(job) {
   else if (job.descriptionVerified) Object.assign(existing,{description:job.description,descriptionVerified:true,descriptionTruncated:job.descriptionTruncated});
 }
 
+async function autoResume(id) {
+  const job=findJob(id);
+  if(!job || generatingLocal.has(id)) return;
+  if(!data.profile.experiences.length && !professionalSkills().length) {message('Cadastre suas experiências em Meu perfil antes de gerar.');return;}
+  generatingLocal.add(id);
+  keepOpportunity(job);
+  data.resumeId=id;
+  void persist();
+  const target='#curriculos/'+encodeURIComponent(id);
+  if(location.hash!==target) location.hash=target;
+  else render();
+  try {
+    // The route can already be retrieving details. Reuse its in-flight request.
+    await enrichJobDescription(job);
+    const current=findJob(id)??job;
+    const description=resumeJobDescription(current);
+    const suggestion=localResume(data.profile,{...current,description},professionalSkills());
+    if(!suggestion.diagnostic.length) suggestion.audit.push('O anúncio possui poucos requisitos reconhecíveis. Confira a descrição e, se necessário, use o modo avançado.');
+    resumeSuggestions.set(id,suggestion);
+    if(location.hash===target&&!dialog.open) editResume(id);
+    else message('Currículo preparado. Revise em Currículos.');
+  } catch(error) {message(error.message || 'Não foi possível analisar a vaga.');}
+  finally {generatingLocal.delete(id);if(location.hash===target)render();}
+}
 function prepareResume(id) {
   const job = findJob(id);
   if (!job) return;
@@ -1089,7 +1142,7 @@ function editResume(id) {
     if (!xp) return '';
     return `<section><h3>${escape(xp.title)} · ${escape(xp.company)}</h3><p class="hint">Fontes do perfil</p>${list([...new Set(a.bullets.flatMap(b=>b.sources))])}${input('Atividades adaptadas (uma por linha)', 'adaptation_'+i, a.bullets.map(b=>b.text).join('\n'), {type:'textarea'})}</section>`;
   }).join('');
-  const title = imported ? 'Revisar sugestão do ChatGPT' : suggestion ? 'Revisar sugestão do Sol 6.2' : 'Revisar currículo';
+  const title = imported ? 'Revisar sugestão do ChatGPT' : suggestion?.source==='local' ? 'Seu currículo personalizado' : suggestion ? 'Revisar sugestão do Sol 6.2' : 'Revisar currículo';
   openDialog(title, `<div class="fields">
     ${input('Resumo profissional', 'summary', selection.summary, { type: 'textarea' })}
     <div><h3>Experiências</h3><div class="choices">${choices || '<p class="hint">Cadastre experiências no seu perfil.</p>'}</div></div>
@@ -1113,13 +1166,13 @@ function editResume(id) {
       savedAt: Date.now(), history, adaptations: reviewed,
       diagnostic: selection.diagnostic ?? [], audit: selection.audit ?? [],
       fullDescription: selection.fullDescription ?? existing.fullDescription ?? '',
-      promptVersion: selection.promptVersion,
+      promptVersion: selection.promptVersion, source:selection.source, projects:selection.projects,
       experienceSnapshot: data.profile.experiences.filter(item=>selected.includes(item.id)) };
     resumeSuggestions.delete(id);
     if (imported) resumeAnswerDrafts.delete(id);
     commit('Versão do currículo salva.');
     render();
-  }, imported ? 'Confira se o resumo reflete suas experiências antes de salvar.' : '');
+  }, imported || suggestion?.source==='local' ? 'Confira o currículo e as evidências antes de salvar. Nenhum dado do perfil será alterado.' : '');
 }
 
 async function readResumeGenerationStatus() {
@@ -1280,7 +1333,7 @@ const actions = {
   },
   'profile-save': () => saveProfile(), experience: editExperience, evidence: addEvidence,
   application: stage => applicationEditor('', stage || 'saved'), 'edit-application': applicationEditor,
-  resume: prepareResume, 'generate-resume': generateResume, 'review-resume': editResume, 'export-resume': exportResume,
+  resume: autoResume, 'auto-resume':autoResume, 'search-profile-jobs': () => { filters.order='fit'; filters.query=''; filters.minimum=''; if(route!=='vagas')location.hash='#vagas'; void refreshJobs({fromProfile:true}); }, 'generate-resume': generateResume, 'review-resume': editResume, 'export-resume': exportResume,
   'choose-resume-file': () => content.querySelector('#resume-json-file')?.click(),
   'prepare-resume-prompt': prepareResumePrompt, 'copy-resume-prompt': copyResumePrompt, 'market-prompt': copyMarketPrompt,
   'save-resume-prompt': () => {
