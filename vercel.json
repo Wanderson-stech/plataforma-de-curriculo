@@ -4,28 +4,83 @@
   "outputDirectory": "public",
   "functions": {
     "api/radar.mjs": {
-      "includeFiles": "drizzle/*.sql"
+      "includeFiles": "drizzle/*.sql",
+      "maxDuration": 60
     }
   },
   "rewrites": [
-    {"source": "/api/discovery/scheduled", "destination": "/api/radar?__route=/api/discovery/scheduled"},
-    {"source": "/api/discovery", "destination": "/api/radar?__route=/api/discovery"},
-    {"source": "/api/workspace", "destination": "/api/radar?__route=/api/workspace"},
-    {"source": "/api/resume", "destination": "/api/radar?__route=/api/resume"},
-    {"source": "/entrar/google/callback", "destination": "/api/radar?__route=/entrar/google/callback"},
-    {"source": "/entrar/google", "destination": "/api/radar?__route=/entrar/google"},
-    {"source": "/entrar/chave", "destination": "/api/radar?__route=/entrar/chave"},
-    {"source": "/entrar/chave/:path*", "destination": "/api/radar?__route=/entrar/chave/:path*"},
-    {"source": "/entrar", "destination": "/api/radar?__route=/entrar"},
-    {"source": "/acesso", "destination": "/api/radar?__route=/acesso"},
-    {"source": "/importar", "destination": "/api/radar?__route=/importar"},
-    {"source": "/sair", "destination": "/api/radar?__route=/sair"}
+    {
+      "source": "/api/discovery/scheduled",
+      "destination": "/api/radar?__route=/api/discovery/scheduled"
+    },
+    {
+      "source": "/api/discovery",
+      "destination": "/api/radar?__route=/api/discovery"
+    },
+    {
+      "source": "/api/workspace",
+      "destination": "/api/radar?__route=/api/workspace"
+    },
+    {
+      "source": "/api/resume",
+      "destination": "/api/radar?__route=/api/resume"
+    },
+    {
+      "source": "/entrar/google/callback",
+      "destination": "/api/radar?__route=/entrar/google/callback"
+    },
+    {
+      "source": "/entrar/google",
+      "destination": "/api/radar?__route=/entrar/google"
+    },
+    {
+      "source": "/entrar/chave",
+      "destination": "/api/radar?__route=/entrar/chave"
+    },
+    {
+      "source": "/entrar/chave/:path*",
+      "destination": "/api/radar?__route=/entrar/chave/:path*"
+    },
+    {
+      "source": "/entrar",
+      "destination": "/api/radar?__route=/entrar"
+    },
+    {
+      "source": "/acesso",
+      "destination": "/api/radar?__route=/acesso"
+    },
+    {
+      "source": "/importar",
+      "destination": "/api/radar?__route=/importar"
+    },
+    {
+      "source": "/sair",
+      "destination": "/api/radar?__route=/sair"
+    }
   ],
   "headers": [
-    {"source": "/", "headers": [
-      {"key": "Referrer-Policy", "value": "strict-origin"},
-      {"key": "X-Content-Type-Options", "value": "nosniff"},
-      {"key": "Content-Security-Policy", "value": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'none'"}
-    ]}
+    {
+      "source": "/",
+      "headers": [
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'none'"
+        }
+      ]
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/discovery/scheduled",
+      "schedule": "0 11 * * *"
+    }
   ]
 }
