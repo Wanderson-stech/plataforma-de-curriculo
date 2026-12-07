@@ -201,6 +201,9 @@ textarea { min-height: 94px; resize: vertical; }
 .resume-assistant { margin-bottom: 20px; }
 .resume-assistant-head { padding: 16px 22px; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
 .resume-assistant-head h2 { font-size: 18px; }
+.resume-assistant-intro { margin: 0; padding: 14px 22px 0; line-height: 1.5; }
+.resume-description .hint { margin: 8px 0 0; }
+.job-description-text { white-space: pre-line; overflow-wrap: anywhere; }
 .resume-assistant-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .resume-step { display: grid; align-content: start; gap: 12px; min-width: 0; padding: 20px 22px; }
 .resume-step + .resume-step { border-left: 1px solid var(--border); }
@@ -383,7 +386,7 @@ dialog .dialog-error { color: #922f26; font-size: 13px; }
 }
 @media (max-width: 520px) {
   .discovery-cards { grid-template-columns: minmax(0, 1fr); }
-  .discovery-cards, .discovery-head, .discovery-empty, .resume-assistant-head, .resume-step { padding-inline: 14px; }
+  .discovery-cards, .discovery-head, .discovery-empty, .resume-assistant-head, .resume-step, .resume-assistant-intro { padding-inline: 14px; }
   .resume-step .prompt-output { padding-inline: 0; }
 }
 @media (max-width: 385px) {
