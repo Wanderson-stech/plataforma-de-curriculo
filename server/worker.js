@@ -116,28 +116,39 @@ function preferenceList(values, limit) {
     .filter(value => typeof value === 'string').map(value => value.trim().slice(0, 100)).filter(Boolean))].slice(0, limit);
 }
 
-function searchPrefs(state) {
-  const alerts = state?.alerts;
-  if (!alerts?.active || !alerts.inApp) return null;
-  const roles = preferenceList(alerts.roles, 6);
+function searchCity(value) {
+  if (typeof value !== 'string') return '';
+  return value.slice(0, 120).split(',').map(city => {
+    const name = city.trim().toLocaleLowerCase('pt-BR');
+    if (normalize(name) === 'sao paulo') return 'São Paulo';
+    return name.replace(/(^|[ -])(\p{L}+)/gu, (_, space, word) =>
+      space && /^(da|das|de|do|dos|e)$/.test(word) ? space + word : space + word[0].toLocaleUpperCase('pt-BR') + word.slice(1)
+    );
+  }).filter(Boolean).join(',');
+}
+
+function searchPrefs(state, filters = state?.alerts) {
+  const roles = preferenceList(filters?.roles, 6);
   if (!roles.length) return null;
 
-  const profile = state.profile;
-  const skills = preferenceList([profile.skills, ...profile.experiences.map(item => item.skills)]
+  const profile = state?.profile;
+  const skills = preferenceList([profile?.skills, ...(profile?.experiences ?? []).map(item => item.skills)]
     .filter(value => typeof value === 'string').flatMap(value => value.split(',')), 80);
   return {
     roles, skills,
-    models: preferenceList(alerts.models, 3).filter(model => Object.hasOwn(modality, model)),
-    levels: preferenceList(alerts.levels, 4),
-    city: typeof alerts.city === 'string' ? alerts.city.trim().slice(0, 120) : '',
-    minimum: Math.max(0, Math.min(100, Number(alerts.minimum) || 0))
+    models: preferenceList(filters.models, 3).filter(model => Object.hasOwn(modality, model)),
+    levels: preferenceList(filters.levels, 4),
+    city: searchCity(filters.city),
+    minimum: Math.max(0, Math.min(100, Number(state?.alerts?.minimum) || 0))
   };
 }
 
 async function gupySearch(term, prefs) {
-  const args = { term, limit: 18, sortBy: 'relevance', sortOrder: 'desc' };
+  const args = { term, limit: 40, sortBy: 'relevance', sortOrder: 'desc' };
   if (prefs.city) args.city = prefs.city;
-  if (prefs.models.length) args.workplaceTypes = prefs.models.map(model => modality[model]).join(',');
+  if (prefs.models.length && prefs.models.length < Object.keys(modality).length) {
+    args.workplaceTypes = prefs.models.map(model => modality[model]).join(',');
+  }
   const response = await fetch(gupyEndpoint, {
     method: 'POST',
     headers: {
@@ -198,22 +209,31 @@ function jobLevel(title, type) {
   return '';
 }
 
-function toOpportunity(job, prefs, now) {
+function roleSearch(role) {
+  const level = jobLevel(role);
+  const term = role.replace(/\b(j[uú]nior|jr|pleno|pl|s[eê]nior|sr|est[aá]gio|estagi[aá]ri[oa])\b\.?/giu, '')
+    .replace(/\s+/g, ' ').replace(/^[\s-]+|[\s-]+$/g, '') || role;
+  return { term, level, words: titleWords(term) };
+}
+
+function titleWords(title) {
+  return jobWords(title).replace(/\bdesigner(s)?\b/g, 'design').split(' ').filter(Boolean);
+}
+
+function toOpportunity(job, prefs, roles, now) {
   const url = safeGupyUrl(job.jobUrl);
   const title = typeof job.name === 'string' ? job.name.trim() : '';
   if (!Number.isSafeInteger(job.id) || !url || !title) return null;
-  const titleWords = new Set(jobWords(title).split(' '));
-  if (!prefs.roles.some(role => {
-    const term = jobWords(role);
-    return term && term.split(' ').every(word => titleWords.has(word));
-  })) return null;
   const deadline = typeof job.applicationDeadline === 'string' &&
     /^\d{4}-\d{2}-\d{2}$/.test(job.applicationDeadline) ? Date.parse(job.applicationDeadline + 'T23:59:59-03:00') : NaN;
   if (Number.isFinite(deadline) && deadline < now) return null;
 
   const model = modalityLabels[job.workplaceType] ?? '';
   const level = jobLevel(title, job.type);
-  if ((prefs.models.length && !prefs.models.includes(model)) || (prefs.levels.length && !prefs.levels.includes(level))) return null;
+  const words = new Set(titleWords(title));
+  if (!roles.some(role => role.words.length && role.words.every(word => words.has(word)) && (!role.level || role.level === level))) return null;
+  if (prefs.models.length && prefs.models.length < Object.keys(modality).length && !prefs.models.includes(model)) return null;
+  if (prefs.levels.length && !prefs.levels.includes(level)) return null;
   const text = String(job.description ?? '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
   const searchable = ' ' + jobWords(title + ' ' + text) + ' ';
   const matches = prefs.skills.filter(skill => {
@@ -221,7 +241,6 @@ function toOpportunity(job, prefs, now) {
     return term && searchable.includes(' ' + term + ' ');
   });
   const fit = prefs.skills.length && text ? Math.round(100 * matches.length / prefs.skills.length) : null;
-  if ((fit ?? 0) < prefs.minimum) return null;
   const company = job.isConfidentialCareerPage ? 'Empresa confidencial' : String(job.careerPageName || 'Empresa não informada');
   return {
     id: 'gupy-' + job.id, title: title.slice(0, 240), company: company.slice(0, 240), url,
@@ -243,7 +262,7 @@ function discoveryPayload(row) {
 
 async function refreshDiscovery(db, userId, prefs) {
   const now = Date.now();
-  const criteria = JSON.stringify(prefs);
+  const criteria = JSON.stringify({ ...prefs, catalog: true });
   const lease = now + 75_000;
   const locked = await db.prepare(
     'INSERT INTO job_discovery (user_id, lock_until) VALUES (?, ?) ' +
@@ -256,18 +275,21 @@ async function refreshDiscovery(db, userId, prefs) {
   };
 
   try {
-    const responses = await Promise.all(prefs.roles.map(term => gupySearch(term, prefs)));
+    const roles = prefs.roles.map(roleSearch);
+    const terms = new Set(roles.map(role => role.term));
+    const responses = await Promise.all([...terms].map(term => gupySearch(term, prefs)));
     const byId = new Map();
     for (const jobs of responses) {
       for (const entry of jobs) {
-        const match = toOpportunity(entry, prefs, now);
+        const match = toOpportunity(entry, prefs, roles, now);
         if (match) byId.set(match.id, match);
       }
     }
     const jobs = [...byId.values()].sort((a, b) => b.date - a.date).slice(0, 72);
     const seen = new Set(previous ? JSON.parse(previous.seen) : []);
-    const newJobs = jobs.filter(job => !seen.has(job.id));
-    const history = [...new Set([...jobs.map(job => job.id), ...seen])].slice(0, 1200);
+    const eligible = jobs.filter(job => (job.fit ?? 0) >= prefs.minimum);
+    const newJobs = eligible.filter(job => !seen.has(job.id));
+    const history = [...new Set([...eligible.map(job => job.id), ...seen])].slice(0, 1200);
     await db.prepare(
       'UPDATE job_discovery SET criteria = ?, checked_at = ?, jobs = ?, seen = ?, lock_until = 0 WHERE user_id = ? AND lock_until = ?'
     ).bind(criteria, now, JSON.stringify(jobs), JSON.stringify(history), userId, lease).run();
@@ -320,8 +342,17 @@ async function handleDiscovery(request, db, pathname) {
   if (request.method !== 'POST') return json({ error: 'Método indisponível.' }, 405);
   if (request.headers.get('origin') !== new URL(request.url).origin) return json({ error: 'Origem inválida.' }, 403);
   const saved = await db.prepare('SELECT record FROM workspaces WHERE user_id = ?').bind(userId).first();
-  const prefs = searchPrefs(saved ? JSON.parse(saved.record) : null);
-  if (!prefs) return json({ error: 'Ative a busca e salve ao menos um cargo de interesse em Meus alertas.' }, 422);
+  const state = saved ? JSON.parse(saved.record) : null;
+  let filters;
+  if (request.headers.get('content-type')?.split(';')[0] === 'application/json') {
+    try {
+      filters = await request.json();
+    } catch {
+      return json({ error: 'Filtros de busca inválidos.' }, 400);
+    }
+  }
+  const prefs = searchPrefs(state, filters);
+  if (!prefs) return json({ error: 'Adicione ao menos um cargo de interesse em Meus alertas.' }, 422);
   const update = await refreshDiscovery(db, userId, prefs);
   return json({ jobs: update.jobs, checkedAt: update.checkedAt, status: update.status, newCount: update.newJobs.length });
 }

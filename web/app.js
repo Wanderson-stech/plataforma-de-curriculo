@@ -436,14 +436,12 @@ function alertMatches() {
   );
 }
 
-function searchEnabled() {
+function automaticSearchEnabled() {
   return data.alerts.active && data.alerts.inApp && data.alerts.roles.length > 0;
 }
 
 function discoveryStatus() {
-  if (!data.alerts.active) return 'Ative a busca e escolha os cargos que deseja acompanhar.';
-  if (!data.alerts.inApp) return 'Ative as notificações dentro do Radar para acompanhar a busca.';
-  if (!discovery.checkedAt) return 'Aguardando a primeira busca na Gupy.';
+  if (!discovery.checkedAt) return 'Escolha um cargo e clique em Buscar na Gupy agora.';
   const checked = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).format(discovery.checkedAt);
   return 'Última busca na Gupy em ' + checked;
 }
@@ -463,12 +461,13 @@ async function readDiscovery() {
   }
 }
 
-async function refreshJobs(announce = true) {
+async function refreshJobs({ announce = true, useDraft = false } = {}) {
   if (searching) return;
-  if (!searchEnabled()) {
+  const criteria = useDraft && route === 'alertas' ? alertDraft : data.alerts;
+  if (!criteria.roles.length) {
     if (announce) {
       location.hash = '#alertas';
-      message('Ative a busca e salve os cargos de interesse em Meus alertas.');
+      message('Adicione pelo menos um cargo de interesse para buscar vagas.');
     }
     return;
   }
@@ -482,24 +481,37 @@ async function refreshJobs(announce = true) {
     }
   };
   updateButtons();
+  let result;
   try {
-    const response = await fetch('./api/discovery', { method: 'POST' });
-    const result = await response.json();
+    const { roles, models, levels, city } = criteria;
+    const response = await fetch('./api/discovery', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roles, models, levels, city })
+    });
+    result = await response.json();
     if (!response.ok) throw new Error(result.error);
     discovery = result;
-    if (route === initiatingRoute && ['visao-geral', 'vagas', 'alertas'].includes(route)) render();
-    if (route === initiatingRoute && initiatingButton === 'search-jobs') content.querySelector('[data-action="search-jobs"]')?.focus();
-    if (announce) {
-      if (result.status === 'busy') message('Já há uma busca em andamento. Confira o Radar em instantes.');
-      else if (result.newCount) message(result.newCount + (result.newCount === 1 ? ' nova oportunidade encontrada.' : ' novas oportunidades encontradas.'));
-      else message('Busca concluída. Confira as oportunidades em Meus alertas.');
-    }
   } catch (error) {
     if (announce) message(error.message || 'A Gupy está indisponível. Tente novamente em instantes.');
+    return;
   } finally {
     searching = false;
     updateButtons();
   }
+  if (route === initiatingRoute && ['visao-geral', 'vagas', 'alertas'].includes(route)) render();
+  if (!announce) return;
+  if (result.status === 'busy') {
+    message('Já há uma busca em andamento. Confira o Radar em instantes.');
+    return;
+  }
+  if (route === initiatingRoute && initiatingButton === 'search-jobs') {
+    const selector = route === 'alertas' ? '#gupy-results' : '#job-results h2';
+    content.querySelector(selector)?.focus();
+  }
+  const total = result.jobs.length;
+  if (!total) message('Nenhuma vaga foi encontrada na Gupy com estes filtros.');
+  else message(total === 1 ? '1 vaga encontrada na Gupy.' : total + ' vagas encontradas na Gupy.');
 }
 
 function alerts() {
@@ -509,7 +521,7 @@ function alerts() {
   return page('Meus alertas', 'Defina o que procurar e quando receber novas oportunidades.') + `
     <div class="two-col alerts-grid">
       <section class="panel alert-form">
-        <div class="section-row"><h2>Busca principal</h2><button type="button" class="tag${draft.active ? '' : ' inactive'}" data-action="alert-active" aria-pressed="${draft.active}">${draft.active ? 'Ativo' : 'Pausado'}</button></div>
+        <div class="section-row"><h2>Busca principal</h2><button type="button" class="tag${draft.active ? '' : ' inactive'}" data-action="alert-active" aria-pressed="${draft.active}">${draft.active ? 'Alertas automáticos ativos' : 'Alertas automáticos pausados'}</button></div>
         <div class="alert-group"><p class="hint">Cargos de interesse</p><div class="tags">
           ${draft.roles.map(role => `<button type="button" class="tag" data-action="remove-role" data-id="${escape(role)}" aria-label="Remover ${escape(role)}">${escape(role)}<span aria-hidden="true">×</span></button>`).join('')}
           <button class="tag add-tag" type="button" data-action="add-role">+ Cargo</button>
@@ -533,12 +545,21 @@ function alerts() {
         <div class="channels"><h2>Notificações</h2>
           <label><input type="checkbox" id="alert-in-app" ${draft.inApp ? 'checked' : ''}>Dentro do Radar</label>
         </div>
-        <p class="small muted">As vagas encontradas aparecem aqui e em Explorar vagas.</p>
+        <p class="small muted">A aderência mínima vale para os alertas. A busca na Gupy mostra as vagas que correspondem aos outros filtros.</p>
       </aside>
     </div>
+    <section class="panel inbox"><h2 id="gupy-results" tabindex="-1">Vagas encontradas na Gupy</h2>
+      ${discovery.jobs.length ? opportunityLinks(discovery.jobs) : '<p class="hint">' + (discovery.checkedAt
+        ? 'Nenhuma vaga foi encontrada na última busca.'
+        : 'Os resultados aparecem aqui depois da primeira busca.') + '</p>'}
+    </section>
     <section class="panel inbox"><h2>Alertas no Radar</h2>
-      ${matches.length ? `<ul>${matches.map(job => `<li><a href="${jobUrl(job.id)}">${escape(job.title)} · ${escape(job.company)}${scoreJob(job) === null ? '' : ' · ' + scoreJob(job) + '%'}</a></li>`).join('')}</ul>` : '<p class="hint">Nenhuma oportunidade corresponde às preferências salvas.</p>'}
+      ${matches.length ? opportunityLinks(matches) : '<p class="hint">Nenhuma oportunidade corresponde às preferências de alerta salvas.</p>'}
     </section>`;
+}
+
+function opportunityLinks(jobs) {
+  return `<ul>${jobs.map(job => `<li><a href="${jobUrl(job.id)}">${escape(job.title)} · ${escape(job.company)}${scoreJob(job) === null ? '' : ' · ' + scoreJob(job) + '%'}</a></li>`).join('')}</ul>`;
 }
 
 function settings() {
@@ -816,7 +837,7 @@ function updateResults() {
 }
 
 const actions = {
-  import: () => importJob(), 'save-job': saveJob, 'search-jobs': () => refreshJobs(),
+  import: () => importJob(), 'save-job': saveJob, 'search-jobs': () => refreshJobs({ useDraft: true }),
   previous: () => pageBy(-1), next: () => pageBy(1),
   'profile-tab': id => {
     if (!saveProfile(false, false)) return;
@@ -840,7 +861,7 @@ const actions = {
     render();
     content.querySelector('[data-action="save-alerts"]')?.focus();
     if (!await persist()) return;
-    if (searchEnabled()) await refreshJobs();
+    if (automaticSearchEnabled()) await refreshJobs();
     else message('Preferências salvas.');
   },
   'sync-data': () => {
@@ -966,8 +987,8 @@ async function initialize() {
     await readDiscovery();
     if (syncStatus.textContent === 'Carregando…') syncStatus.textContent = 'Espaço pessoal';
     render();
-    if (searchEnabled() && (!discovery.checkedAt || Date.now() - discovery.checkedAt >= 2 * 60 * 60_000)) {
-      void refreshJobs(false);
+    if (automaticSearchEnabled() && (!discovery.checkedAt || Date.now() - discovery.checkedAt >= 2 * 60 * 60_000)) {
+      void refreshJobs({ announce: false });
     }
   } catch {
     syncStatus.textContent = 'Conexão indisponível';

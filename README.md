@@ -8,7 +8,7 @@ Radar é um espaço pessoal para organizar uma busca de emprego. O projeto come�
 - Revise o conteúdo do currículo e exporte um PDF com texto selecionável.
 - Ative a busca na Gupy com os filtros de cargo, cidade, modalidade, senioridade e aderência.
 
-A busca automática consulta o [MCP oficial da Gupy para candidatos](https://candidatos.gupy.io/ia-para-pessoas-candidatas) e mostra o link da publicação original. Para começar, adicione cargos em Meus alertas, ative a busca e salve as preferências. Também é possível consultar na hora pelo botão **Buscar na Gupy agora**. O Radar envia os termos de cargo e os filtros de cidade e modalidade à fonte. A comparação com as competências acontece no servidor do Radar. Vagas de outras fontes podem ser adicionadas pelo link.
+A busca automática consulta o [MCP oficial da Gupy para candidatos](https://candidatos.gupy.io/ia-para-pessoas-candidatas) e mostra o link da publicação original. Em Meus alertas, adicione os cargos e clique em **Buscar na Gupy agora** para consultar os filtros preenchidos. Para receber alertas automáticos, ative os alertas e salve as preferências. A aderência mínima é aplicada aos alertas. O Radar envia os termos de cargo e os filtros de cidade e modalidade à fonte. A comparação com as competências acontece no servidor do Radar. Vagas de outras fontes podem ser adicionadas pelo link.
 
 No ambiente hospedado, a tarefa vinculada ao Site pode acionar `POST /api/discovery/scheduled` usando a conexão privada do Sites. A busca guarda os resultados por conta, evita alertas repetidos e preserva a última consulta concluída se a Gupy estiver indisponível.
 
