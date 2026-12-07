@@ -6,6 +6,7 @@ const assets = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/data.js': ['data.js', 'text/javascript; charset=utf-8'],
   '/legacy.js': ['legacy.js', 'text/javascript; charset=utf-8'],
+  '/resume-prompt.js': ['resume-prompt.js', 'text/javascript; charset=utf-8'],
   '/pdf.js': ['pdf.js', 'text/javascript; charset=utf-8'],
   '/pdf-validation.js': ['pdf-validation.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],

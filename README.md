@@ -25,6 +25,8 @@ Acesse http://127.0.0.1:4173. O servidor local escuta somente nesse endereço e 
 
 ## Geração e verificação do currículo
 
+Em **Preparar currículo → Adaptar com ChatGPT**, edite as instruções e monte um prompt com o perfil profissional e a vaga. Você pode salvar as instruções como padrão. Copie o prompt para o ChatGPT e cole a resposta no Radar para revisar, salvar e exportar. O Radar confere se a resposta corresponde à vaga e se as experiências e competências selecionadas estão no perfil. Esse fluxo dispensa uma credencial de API.
+
 Com a credencial `OPENAI_API_KEY` configurada no servidor, **Gerar com Sol 6.2** pede uma sugestão ao `gpt-6.2-sol` com esforço `xhigh`. O Radar usa a descrição da vaga e os dados profissionais cadastrados para sugerir um resumo e priorizar experiências e competências. Revise a sugestão antes de salvar uma versão.
 
 Como alternativa, configure `AI_GATEWAY_API_KEY` como segredo na hospedagem. Quando apenas essa chave estiver disponível, o Radar usa o mesmo modelo pelo Vercel AI Gateway, com encaminhamento restrito à OpenAI e retenção de dados desativada na solicitação. [Documentação do Vercel AI Gateway](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr)
