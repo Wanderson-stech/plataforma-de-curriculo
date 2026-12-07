@@ -477,6 +477,7 @@ function toOpportunity(job, prefs, roles, now) {
     id: 'gupy-' + job.id, title: title.slice(0, 240), company: company.slice(0, 240), url,
     source: 'Gupy', automatic: true, location: [job.city, job.state].filter(Boolean).join(', ').slice(0, 160),
     model, level, contract: contractLabels[job.type] ?? '',
+    publicationPrecision: typeof job.publishedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(job.publishedDate) ? 'day' : 'time',
     publishedAt: typeof job.publishedDate === 'string' && Number.isFinite(Date.parse(job.publishedDate)) ? Date.parse(job.publishedDate) : null,
     date: typeof job.publishedDate === 'string' && Number.isFinite(Date.parse(job.publishedDate)) ? Date.parse(job.publishedDate) : 0, deadline: Number.isFinite(deadline) ? deadline : null,
     description: text, descriptionTruncated: false,
