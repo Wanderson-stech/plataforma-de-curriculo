@@ -176,12 +176,20 @@ const atsTerms = [
   ['UX Research','ux research','pesquisa com usuarios','pesquisa de usuarios','user research','pesquisa qualitativa','pesquisa quantitativa'],['Testes de usabilidade','testes de usabilidade','teste de usabilidade','usability testing'],['Entrevistas','entrevistas','interviews'],['Product Discovery','product discovery','discovery'],['Prototipação','prototipacao','prototipos','prototipo','prototyping'],['Wireframes','wireframes','wireframe'],['Design System','design system','design systems','sistema de design'],['Design tokens','design tokens','tokens de design'],['UI Design','ui design','design de interface','interfaces digitais','design visual'],['UX Design','ux design','experiencia do usuario','user experience'],['Arquitetura da informação','arquitetura da informacao','information architecture'],['Mapeamento de fluxos','mapeamento de fluxos','user flows','fluxogramas','fluxos de usuario','jornada do usuario','journey mapping'],['UX Writing','ux writing','content design'],['Acessibilidade','acessibilidade','accessibility','wcag'],['Design responsivo','design responsivo','responsive design'],['Handoff','handoff','handover'],['Testes A/B','teste a/b','testes a/b','a/b testing','experimentacao'],['Análise de dados','analise de dados','data analysis'],['Métricas de produto','metricas de produto','indicadores','kpis','product metrics'],['GA4','ga4','google analytics'],['BigQuery','bigquery'],['Benchmarking','benchmark','benchmarking','analise competitiva'],['Colaboração multidisciplinar','colaboracao multidisciplinar','times multidisciplinares','cross functional','stakeholders'],['Metodologias ágeis','metodologias ageis','agile','scrum'],['Apresentações','apresentacoes','apresentacao de projetos'],['Infográficos','infograficos','infografico'],['Diagramação','diagramacao'],['Iconografia','iconografia','icones'],['Identidade visual','identidade visual','branding','padroes visuais'],['E-commerce','e-commerce','ecommerce','comercio eletronico'],['Martech','martech'],['CRM','crm'],['Personalização','personalizacao','personalization'],['Retenção','retencao','retention'],['Conversão','conversao','conversion'],['HTML','html'],['CSS','css'],['JavaScript','javascript'],['SQL','sql'],['React','react'],['Git','git'],['GitHub','github'],['Miro','miro'],['Maze','maze'],['Jira','jira'],['Inglês','ingles','english'],['Português','portugues','portuguese'],['Portfólio','portfolio'],['Formação','formacao','graduacao','ensino superior','bachelor'],['Experiência profissional','anos de experiencia','ano de experiencia','years of experience']
 ];
 const atsNorm = value => clean(value).replace(/[^\p{L}\p{N}+#/.-]+/gu,' ').trim();
-function termIn(value, alias) {
-  const normalized=atsNorm(value), term=atsNorm(alias);
-  const escaped=term.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&');
-  return !!term && new RegExp('(?:^|[^\\p{L}\\p{N}])'+escaped+'(?:$|[^\\p{L}\\p{N}])','u').test(normalized);
+const atsPatternCache=new Map();
+function termInNormalized(normalized, alias) {
+  let pattern=atsPatternCache.get(alias);
+  if(!pattern) {
+    const term=atsNorm(alias);
+    if(!term) return false;
+    const escaped=term.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&');
+    pattern=new RegExp('(?:^|[^\\p{L}\\p{N}])'+escaped+'(?:$|[^\\p{L}\\p{N}])','u');
+    if(atsPatternCache.size>2000) atsPatternCache.clear();
+    atsPatternCache.set(alias,pattern);
+  }
+  return pattern.test(normalized);
 }
-const aliasesIn = (text,aliases) => aliases.some(alias=>termIn(text,alias));
+const aliasesIn = (text,aliases) => {const n=atsNorm(text);return aliases.some(alias=>termInNormalized(n,alias));};
 const compact = value => String(value ?? '').replace(/\s+/g,' ').trim();
 const uniqueText = values => [...new Map(values.filter(Boolean).map(v=>[clean(v),v])).values()];
 function requirementRows(job) {
@@ -221,16 +229,16 @@ function requirementRows(job) {
 export function analyzeLocalJob(profile,job,skills=[]) {
   const requirements=requirementRows(job);
   const general=generalSources(profile,skills);
-  const evidence=(profile.experiences ?? []).flatMap(x=>experienceSources(x).map(text=>({id:x.id,text})));
-  const generalEvidence=general.map(text=>({id:'__perfil__',text}));
+  const evidence=(profile.experiences ?? []).flatMap(x=>experienceSources(x).map(text=>({id:x.id,text,normalized:atsNorm(text),declared:!lines(x.activities).includes(text)&&!lines(x.description).includes(text)&&!(x.evidence??[]).includes(text)})));
+  const generalEvidence=general.map(text=>({id:'__perfil__',text,normalized:atsNorm(text),declared:true}));
   return requirements.map(req=>{
-    const matching=[...evidence,...generalEvidence].filter(e=>aliasesIn(e.text,req.aliases));
-    const proof=matching.find(e=>e.id!=='__perfil__'&&e.text.length>32) ?? matching.find(e=>e.text.length>32) ?? matching[0];
+    const matching=[...evidence,...generalEvidence].filter(e=>req.aliases.some(alias=>termInNormalized(e.normalized,alias)));
+    const proof=matching.find(e=>!e.declared) ?? matching.find(e=>e.text.length>32) ?? matching[0];
     const strict=/\b(avancad[oa]|fluente|pleno dominio|conhecimento pleno|especialista|expert|anos? de experiencia|graduacao|formacao|ensino superior|bachelor|obrigatorio certificado)\b/.test(clean(req.quote)) || ['Formação','Experiência profissional'].includes(req.requirement);
     const negated=proof&&/\b(nao possuo|sem experiencia|nao tenho|nao demonstrad[oa]|nao confirmad[oa]|iniciado|em andamento)\b/.test(clean(proof.text));
-    const selfDeclared=proof&&(proof.id==='__perfil__'||proof.text.length<=32);
+    const selfDeclared=proof&&proof.declared;
     const status=!proof||negated?'nao_demonstrado':strict||selfDeclared?'parcial':'atendido';
-    return {requirement:req.requirement,quote:req.quote,priority:req.priority,status,evidence:proof&&!negated?[proof]:[],note:status==='atendido'?'Termo ou equivalente encontrado em uma atividade do perfil. Revise a equivalência e o contexto.':status==='parcial'?'Há referência no perfil, mas o nível, a formação ou a aplicação específica precisa ser confirmada.':'Não foi localizada evidência direta pela análise automática. Isso não confirma ausência da competência.'};
+    return {requirement:req.requirement,quote:req.quote,priority:req.priority,status,evidence:proof&&!negated?[{id:proof.id,text:proof.text}]:[],note:status==='atendido'?'Termo ou equivalente encontrado em uma atividade do perfil. Revise a equivalência e o contexto.':status==='parcial'?'Há referência no perfil, mas o nível, a formação ou a aplicação específica precisa ser confirmada.':'Não foi localizada evidência direta pela análise automática. Isso não confirma ausência da competência.'};
   });
 }
 
@@ -252,7 +260,7 @@ export function localResume(profile, job, skills=[]) {
   }).filter(a=>a.bullets.length);
   const summaryBase=compact(profile.summary);
   const firstSentence=summaryBase.match(/^.*?[.!?](?=\s|$)/)?.[0]??summaryBase;
-  const summary=[firstSentence||compact(profile.role),prioritized.length?'Competências cadastradas relevantes para a oportunidade: '+prioritized.slice(0,8).join(', ')+'.':''].filter(Boolean).join(' ');
+  const summary=[firstSentence||compact(profile.role),prioritized.length?(chosen.length?'Competências cadastradas relacionadas à oportunidade: ':'Competências do perfil: ')+prioritized.slice(0,8).join(', ')+'.':''].filter(Boolean).join(' ');
   const gaps=diagnostic.filter(d=>d.status==='nao_demonstrado');
   const partial=diagnostic.filter(d=>d.status==='parcial');
   const audit=[
