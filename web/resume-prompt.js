@@ -172,6 +172,7 @@ export function diagnosticScore(diagnostic) {
 
 // Local, explainable ATS matching. No external model or paid API.
 const atsTerms = [
+  ['Auto Layout','auto layout','autolayout'],['Componentização','componentizacao','componentes reutilizaveis','reusable components'],['Design Thinking','design thinking'],['Workshop','workshops','workshop','facilitacao'],['Service Design','service design','design de servicos'],['Design de interação','interaction design','design de interacao'],['Pesquisa quantitativa','pesquisa quantitativa','quantitative research'],['Pesquisa qualitativa','pesquisa qualitativa','qualitative research'],['Análise de funil','analise de funil','funnel analysis','funil de conversao'],['Growth','growth'],['Product Analytics','product analytics','analytics de produto'],['Customer Journey','customer journey','jornada do cliente'],['Storytelling','storytelling'],['Design Ops','design ops','designops'],['Figma Variables','figma variables','variaveis do figma'],['Mobile','mobile','aplicativos moveis','apps moveis'],['Web','web','interfaces web'],['B2C','b2c'],['B2B','b2b'],['SaaS','saas'],['Fintech','fintech','servicos financeiros'],['Inteligência artificial','inteligencia artificial','generative ai','ia generativa'],['Comunicação','comunicacao','communication'],['Métricas de negócio','metricas de negocio','business metrics'],['OKRs','okrs','okr'],['Design estratégico','design estrategico','strategic design'],['Amplitude','amplitude'],['Mixpanel','mixpanel'],
   ['Figma','figma'],['FigJam','figjam'],['Adobe InDesign','indesign'],['Adobe Illustrator','illustrator'],['Adobe Photoshop','photoshop'],['Adobe XD','adobe xd'],['PowerPoint','powerpoint','power point'],['Excel','excel'],['Word','microsoft word','word'],['Pacote Office','pacote office','microsoft office','office 365'],
   ['UX Research','ux research','pesquisa com usuarios','pesquisa de usuarios','user research','pesquisa qualitativa','pesquisa quantitativa'],['Testes de usabilidade','testes de usabilidade','teste de usabilidade','usability testing'],['Entrevistas','entrevistas','interviews'],['Product Discovery','product discovery','discovery'],['Prototipação','prototipacao','prototipos','prototipo','prototyping'],['Wireframes','wireframes','wireframe'],['Design System','design system','design systems','sistema de design'],['Design tokens','design tokens','tokens de design'],['UI Design','ui design','design de interface','interfaces digitais','design visual'],['UX Design','ux design','experiencia do usuario','user experience'],['Arquitetura da informação','arquitetura da informacao','information architecture'],['Mapeamento de fluxos','mapeamento de fluxos','user flows','fluxogramas','fluxos de usuario','jornada do usuario','journey mapping'],['UX Writing','ux writing','content design'],['Acessibilidade','acessibilidade','accessibility','wcag'],['Design responsivo','design responsivo','responsive design'],['Handoff','handoff','handover'],['Testes A/B','teste a/b','testes a/b','a/b testing','experimentacao'],['Análise de dados','analise de dados','data analysis'],['Métricas de produto','metricas de produto','indicadores','kpis','product metrics'],['GA4','ga4','google analytics'],['BigQuery','bigquery'],['Benchmarking','benchmark','benchmarking','analise competitiva'],['Colaboração multidisciplinar','colaboracao multidisciplinar','times multidisciplinares','cross functional','stakeholders'],['Metodologias ágeis','metodologias ageis','agile','scrum'],['Apresentações','apresentacoes','apresentacao de projetos'],['Infográficos','infograficos','infografico'],['Diagramação','diagramacao'],['Iconografia','iconografia','icones'],['Identidade visual','identidade visual','branding','padroes visuais'],['E-commerce','e-commerce','ecommerce','comercio eletronico'],['Martech','martech'],['CRM','crm'],['Personalização','personalizacao','personalization'],['Retenção','retencao','retention'],['Conversão','conversao','conversion'],['HTML','html'],['CSS','css'],['JavaScript','javascript'],['SQL','sql'],['React','react'],['Git','git'],['GitHub','github'],['Miro','miro'],['Maze','maze'],['Jira','jira'],['Inglês','ingles','english'],['Português','portugues','portuguese'],['Portfólio','portfolio'],['Formação','formacao','graduacao','ensino superior','bachelor'],['Experiência profissional','anos de experiencia','ano de experiencia','years of experience']
 ];
@@ -275,8 +276,100 @@ export function localResume(profile, job, skills=[]) {
 }
 
 export function rolesFromProfile(profile) {
-  const objective=String(profile.goal??'').split(/[.!?\n]/)[0];
-  const roles=objective.split(/[,;|]/).map(s=>s.trim()).filter(s=>s.length>=3&&s.length<=75&&!/^(interesse|busco|atuacao|objetivo|foco)\b/i.test(s));
-  if(roles.length) return uniqueText(roles).slice(0,6);
+  const source=[profile?.role,profile?.goal].filter(Boolean).join(' ');
+  const matched=source.match(/\b(?:product\s+designer|designer\s+de\s+produto|ux\s*\/\s*ui\s+designer|ui\s*\/\s*ux\s+designer|ux\s+designer|ui\s+designer|designer\s+(?:ux|ui)|design\s+de\s+produto)\b/gi)??[];
+  if(matched.length)return uniqueText([...matched.map(s=>s.replace(/^design de produto$/i,'Designer de Produto')),...(matched.some(s=>/product|produto/i.test(s))?['Product Designer','Designer de Produto','UX Designer']:[])]).slice(0,6);
   return uniqueText(String(profile.role??'').split(/[|,;]/).map(s=>s.trim()).filter(s=>s.length>=3&&s.length<=75)).slice(0,3);
+}
+
+
+// Recognized competencies are counted once per vacancy; do not turn company names,
+// benefits or arbitrary unrecognized clauses into a skill ranking.
+function recognizedTerms(job){
+  const vocabulary=new Set(atsTerms.map(([name])=>name));
+  return requirementRows(job).filter(r=>vocabulary.has(r.requirement));
+}
+export function marketIntelligence(profile,jobs,skills=[]){
+  const unique=new Map();
+  for(const job of jobs??[]){
+    if(!job)continue;
+    let key=job.id;
+    if(job.url){try{const u=new URL(job.url);u.search='';u.hash='';key=u.href.replace(/\/$/,'');}catch{}}
+    if(!unique.has(key))unique.set(key,job);
+  }
+  const all=[...unique.values()],withDescription=all.filter(j=>String(j.description??'').trim()||j.requirements?.length||j.duties?.length||(!j.automatic&&j.skills?.length));
+  let analyzed=0;
+  const counts=new Map();
+  for(const j of withDescription){
+    const terms=recognizedTerms(j);
+    if(!terms.length)continue;
+    analyzed++;
+    const diagnostic=new Map(analyzeLocalJob(profile,j,skills).map(d=>[d.requirement,d]));
+    for(const t of terms){
+      const d=diagnostic.get(t.requirement),row=counts.get(t.requirement)??{name:t.requirement,total:0,required:0,desired:0,met:0,partial:0,gap:0,companies:new Set(),example:''};
+      row.total++;if(t.priority==='obrigatorio')row.required++;if(t.priority==='desejavel')row.desired++;
+      if(d?.status==='atendido')row.met++;else if(d?.status==='parcial')row.partial++;else row.gap++;
+      if(j.company)row.companies.add(j.company);
+      if(!row.example&&d?.evidence?.length)row.example=d.evidence[0].text;
+      counts.set(t.requirement,row);
+    }
+  }
+  const ranked=[...counts.values()].map(({companies,...r})=>({...r,companies:companies.size,percent:analyzed?Math.round(r.total/analyzed*100):0})).sort((a,b)=>b.total-a.total||b.required-a.required||a.name.localeCompare(b.name,'pt-BR'));
+  const gaps=ranked.filter(r=>r.gap||r.partial).sort((a,b)=>(b.gap*2+b.partial+b.required)-(a.gap*2+a.partial+a.required)||b.total-a.total);
+  return {total:all.length,withDescription:withDescription.length,analyzed,ranked,gaps};
+}
+const bulletText=item=>Array.isArray(item.adaptedBullets)?item.adaptedBullets:uniqueText([...lines(item.activities||item.description),...(item.evidence??[]).map(String)]);
+function similarBullet(a,b){
+ const normalize=s=>clean(s).replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+ const x=normalize(a),y=normalize(b);
+ if(!x||!y)return false;
+ if(x===y)return true;
+ if(Math.min(x.length,y.length)>35&&(x.includes(y)||y.includes(x)))return true;
+ const aWords=new Set(x.split(' ').filter(w=>w.length>2)),bWords=new Set(y.split(' ').filter(w=>w.length>2));
+ if(Math.min(aWords.size,bWords.size)<6)return false;
+ const overlap=[...aWords].filter(w=>bWords.has(w)).length;
+ return overlap/new Set([...aWords,...bWords]).size>=.82;
+}
+export function auditResume(profile,job,selection,skills=[],rows=[]){
+ const requirements=recognizedTerms(job);
+ const diagnostic=new Map(analyzeLocalJob(profile,job,skills).map(d=>[d.requirement,d]));
+ const rendered=rows.map(r=>r.text??'').join('\n')||[selection.summary,(selection.skills??[]).join(', '),...(selection.experiences??[]).flatMap(x=>[x.title,...bulletText(x)]),profile.formation,profile.certifications,profile.languages,selection.projects].filter(Boolean).join('\n');
+ const normalized=atsNorm(rendered);
+ const keywords=requirements.map(t=>{
+   const d=diagnostic.get(t.requirement);
+   const present=t.aliases.some(a=>termInNormalized(normalized,a));
+   const evidence=d?.evidence?.[0]?.text??'';
+   const profileStatus=d?.status??'nao_demonstrado';
+   return {name:t.requirement,priority:t.priority,present,profileStatus,evidence,quote:t.quote};
+ });
+ const omissions=keywords.filter(k=>!k.present&&k.profileStatus!=='nao_demonstrado');
+ const gaps=keywords.filter(k=>k.profileStatus==='nao_demonstrado');
+ const confirmation=keywords.filter(k=>k.profileStatus==='parcial');
+ const allBullets=(selection.experiences??[]).flatMap(x=>bulletText(x).filter(Boolean).map(text=>({id:x.id,title:x.title,text})));
+ const duplicates=[];
+ for(let i=0;i<allBullets.length;i++)for(let j=0;j<i;j++){
+   if(similarBullet(allBullets[i].text,allBullets[j].text)){
+     duplicates.push({first:allBullets[j],second:allBullets[i]});break;
+   }
+ }
+ const underexplored=[];
+ for(const x of profile.experiences??[]){
+   const renderedForExperience=allBullets.filter(b=>b.id===x.id).map(b=>b.text);
+   const possible=uniqueText([...lines(x.activities),...lines(x.description),...(x.evidence??[]).map(String)]).filter(t=>t.length>24&&!/\b(nao possuo|nao tenho|nao usar|nao declarar|nao confirmad|revalidacao|precisam ser conciliados|sem experiencia)\b/.test(clean(t)));
+   for(const text of possible){
+     if(renderedForExperience.some(b=>similarBullet(b,text)))continue;
+     const related=requirements.filter(t=>aliasesIn(text,t.aliases)).map(t=>t.requirement);
+     if(related.length)underexplored.push({id:x.id,title:x.title,company:x.company,text,related,hasNumber:/\d/.test(text)});
+   }
+ }
+ underexplored.sort((a,b)=>b.related.length-a.related.length||Number(b.hasNumber)-Number(a.hasNumber));
+ const checks=[
+  {label:'Nome e contato',passed:!!String(profile.name??'').trim()&&!!String(profile.email??'').trim(),detail:'Preencha nome e e-mail no perfil.'},
+  {label:'Resumo profissional',passed:!!String(selection.summary??'').trim(),detail:'Inclua um resumo profissional direcionado à vaga.'},
+  {label:'Experiências com cargo, empresa e período',passed:!!selection.experiences?.length&&selection.experiences.every(x=>x.title&&x.company&&x.period),detail:'Revise os cargos, empresas e datas das experiências selecionadas.'},
+  {label:'Competências identificáveis',passed:!!selection.skills?.length,detail:'Inclua competências comprovadas e relacionadas à vaga.'},
+  {label:'Atividades legíveis e objetivas',passed:!allBullets.some(x=>x.text.length>350),detail:'Há atividades longas (mais de 350 caracteres); considere separá-las sem mudar os fatos.'},
+  {label:'Sem atividades repetidas',passed:!duplicates.length,detail:'Foram identificadas atividades iguais ou muito parecidas; confira antes de remover.'}
+ ];
+ return {keywords,omissions,gaps,confirmation,underexplored:underexplored.slice(0,12),duplicates:duplicates.slice(0,12),checks,totalKeywords:keywords.length,present:keywords.filter(k=>k.present).length,keywordCoverage:keywords.length?Math.round(keywords.filter(k=>k.present).length/keywords.length*100):null};
 }
