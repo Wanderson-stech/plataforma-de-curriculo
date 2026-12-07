@@ -38,15 +38,34 @@ function mergeOwnerProfile(state, seed, baseline = {}) {
   return { ...state, profile, radarProfileImport20261207: true, radarProfileImport20261207V2: true };
 }
 
-async function applyOwnerProfile(database, userId, rawSeed, makeInitialData, rawBaseline) {
+function rewriteOwnerProfile(state, patch) {
+  if (state.radarProfileImport20261207V3 === true) return null;
+  const previous = state.profile ?? {};
+  const normalize = value => String(value ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().toLowerCase();
+  const experiences = (previous.experiences ?? []).map(item => {
+    const replacement = patch.experiences.find(e => e.id === item.id || normalize(e.title) === normalize(item.title));
+    if (!replacement) return item;
+    return { ...item, ...replacement, id: item.id, period: replacement.period ?? item.period };
+  });
+  if (patch.experiences.some(e => !experiences.some(item => normalize(item.title) === normalize(e.title)))) {
+    throw new Error('Experiência original não encontrada.');
+  }
+  const projectContext = previous.projectContext ?? {
+    projects: previous.projects,
+    experiences: (previous.experiences ?? []).map(({id,title,description,activities,evidence}) => ({id,title,description,activities,evidence}))
+  };
+  return { ...state, radarProfileImport20261207V3: true, profile: { ...previous, role: patch.role, summary: patch.summary, projects: patch.projects, experiences, projectContext } };
+}
+
+async function applyOwnerProfile(database, userId, rawSeed, makeInitialData, rawBaseline, merger = mergeOwnerProfile) {
   if (!rawSeed || userId !== 'radar-owner') return;
   const seed = JSON.parse(rawSeed);
   const baseline = rawBaseline ? JSON.parse(rawBaseline) : {};
-  if (!seed?.name || !Array.isArray(seed.experiences) || seed.experiences.length !== 3) throw new Error('Perfil preparado inválido.');
+  if ((!seed?.name && !seed?.summary) || !Array.isArray(seed.experiences) || seed.experiences.length !== 3) throw new Error('Perfil preparado inválido.');
   for (let attempt = 0; attempt < 5; attempt++) {
     const row = await database.prepare('SELECT revision, record FROM workspaces WHERE user_id = ?').bind(userId).first();
     const state = row ? JSON.parse(row.record) : makeInitialData();
-    const next = mergeOwnerProfile(state, seed, baseline);
+    const next = merger(state, seed, baseline);
     if (!next) return;
     const record = JSON.stringify(next);
     const written = row
@@ -91,6 +110,7 @@ export function createVercelApp({ worker, database, identity, env = process.env 
       });
       if (pathname === '/api/workspace' && request.method === 'GET') {
         await applyOwnerProfile(database, userId, env.RADAR_OWNER_PROFILE_20261207_V2, initialData, env.RADAR_OWNER_PROFILE_20261207);
+        await applyOwnerProfile(database, userId, env.RADAR_OWNER_PROFILE_20261207_V3, initialData, undefined, rewriteOwnerProfile);
       }
       headers.set('oai-authenticated-user-id', userId);
     }
