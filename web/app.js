@@ -918,7 +918,7 @@ function openDialog(title, body, submitLabel, submit, intro = '') {
   dialog.querySelector('input:not([type="checkbox"]), textarea, select')?.focus();
 }
 
-function saveModal(form, action) {
+async function saveModal(form, action) {
   const fields = Object.fromEntries([...new FormData(form)].map(([key, value]) => [key, value.trim()]));
   const missing = [...form.querySelectorAll('[required]')].find(field => !fields[field.name]);
   if (missing) {
@@ -926,8 +926,11 @@ function saveModal(form, action) {
     dialog.querySelector('.dialog-error').textContent = 'Preencha os campos obrigatórios.';
     return;
   }
-  const error = action(fields, form);
-  if (error) dialog.querySelector('.dialog-error').textContent = error;
+  let result;
+  try { result = await action(fields, form); } catch(error) { result=error.message || 'Não foi possível concluir.'; }
+  if (!form.isConnected || !dialog.open) return;
+  if (result?.next) { dialog.addEventListener('close',result.next,{once:true}); dialog.close(); }
+  else if (result) dialog.querySelector('.dialog-error').textContent = result;
   else dialog.close();
 }
 
@@ -944,41 +947,71 @@ dialog.addEventListener('close', () => {
   dialogAction = null;
 });
 
-function importJob(source = '') {
-  const sourceInput = source ? '' : '<p class="small muted">O Radar identifica links da Gupy e do LinkedIn pelo endereço.</p>';
-  openDialog('Importar vaga por link', `<div class="fields two">
-    ${input('Link da vaga', 'url', '', { type: 'url', required: true, wide: true, placeholder: 'https://…' })}
-    ${input('Cargo', 'title', '', { required: true })}${input('Empresa', 'company', '', { required: true })}
-    ${select('Modelo de trabalho', 'model', models, 'Remoto')}${select('Senioridade', 'level', levels, 'Pleno')}
-    ${input('Contrato', 'contract', '', { placeholder: 'Ex.: CLT' })}
-    ${input('Competências exigidas', 'skills', '', { placeholder: 'Separe por vírgula' })}
-    ${input('Data de publicação (se informada na fonte)', 'publicationDate', '', { type: 'date', wide: true })}
-    ${input('Descrição da vaga', 'description', '', { type: 'textarea', wide: true })}
-  </div>${sourceInput}`, 'Importar vaga', fields => {
-    let url;
-    try {
-      url = new URL(fields.url);
-    } catch {
-      return 'Informe um link válido para a vaga.';
-    }
-    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return 'Use um endereço HTTP ou HTTPS da vaga.';
-    url.hash = '';
-    const cleanUrl = url.href;
-    if (jobsByDate().some(job => job.url === cleanUrl)) return 'Este link já foi importado.';
-    const host = url.hostname.toLowerCase();
-    const matches = domain => host === domain || host.endsWith('.' + domain);
-    const detected = matches('gupy.io') || matches('gupy.com.br') ? 'Gupy' : matches('linkedin.com') ? 'LinkedIn' : 'Outra';
-    if (source && detected !== source) return 'Informe um link de vaga da fonte ' + source + '.';
-    const skills = [...new Map(commaList(fields.skills).map(skill => [normalized(skill), skill])).values()];
-    const publishedAt=fields.publicationDate?Date.parse(fields.publicationDate+'T00:00:00-03:00'):null;
-    if(publishedAt!==null&&(!Number.isFinite(publishedAt)||publishedAt>Date.now()))return 'Informe uma data de publicação válida, não futura.';
-    const job = { ...fields, url: cleanUrl, id: newId(), source: detected, date: Date.now(), publishedAt, publicationPrecision: publishedAt===null?null:'day', skills };
-    data.jobs.unshift(job);
-    commit('Vaga cadastrada.');
-    location.hash = jobUrl(job.id);
-  }, 'Cole o link e inclua os dados que deseja acompanhar.');
+function linkIdentity(raw) {
+  try {
+    const u=new URL(raw);
+    if(u.protocol!=='https:'||u.username||u.password||u.port)return null;
+    const host=u.hostname.toLowerCase();
+    const linked=host==='linkedin.com'||host.endsWith('.linkedin.com');
+    const gupy=host==='gupy.io'||host.endsWith('.gupy.io')||host==='gupy.com.br'||host.endsWith('.gupy.com.br');
+    const m=linked?/^\/jobs\/view\/(?:[^/]*-)?(\d+)\/?$/.exec(u.pathname):gupy?/^\/jobs\/(\d+)\/?$/.exec(u.pathname):null;
+    if(!m||!Number.isSafeInteger(Number(m[1]))||Number(m[1])<=0)return null;
+    return {id:(linked?'linkedin':'gupy')+'-'+Number(m[1]),source:linked?'LinkedIn':'Gupy',url:linked?'https://www.linkedin.com/jobs/view/'+Number(m[1])+'/':'https://'+host+'/jobs/'+Number(m[1])};
+  }catch{return null;}
 }
-
+function importJob(source = '') {
+  openDialog('Importar vaga por link',`<div class="fields">
+    ${input('Link da vaga', 'url', '', {type:'url',required:true,placeholder:'https://www.linkedin.com/jobs/view/…'})}
+    <p class="hint">Cole o link do LinkedIn ou da Gupy. O Radar consulta os dados públicos da oportunidade e preenche o formulário automaticamente.</p>
+    <p id="import-link-status" class="hint" role="status"></p>
+  </div>`,'Buscar dados da vaga', async (fields,form)=>{
+    const target=linkIdentity(fields.url);
+    if(!target)return 'Informe um link direto de uma vaga do LinkedIn ou da Gupy.';
+    if(source&&target.source!==source)return 'Informe um link de vaga da fonte '+source+'.';
+    const existing=jobsByDate().find(job=>job.id===target.id||linkIdentity(job.url)?.id===target.id);
+    if(existing){location.hash=jobUrl(existing.id);return;}
+    const submit=form.querySelector('button[type="submit"]');
+    if(submit.disabled)return 'Consulta em andamento.';
+    submit.disabled=true;submit.textContent='Buscando dados…';
+    form.querySelector('#import-link-status').textContent='Consultando a fonte da vaga.';
+    let record={},notice='';
+    try{
+      const response=await fetch('./api/discovery',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'import-link',url:target.url})});
+      const result=await response.json();
+      if(!response.ok)throw Error(result.error||'Não foi possível consultar a fonte.');
+      if(result.available&&result.job)record=result.job;
+      else notice=result.error||'Os dados da fonte não estão disponíveis.';
+    }catch(error){notice=error.message||'Não foi possível consultar a fonte.';}
+    return {next:()=>reviewImportedJob(target,record,notice)};
+  },'Adicione a oportunidade sem precisar preencher todos os campos.');
+}
+function reviewImportedJob(target,record,notice) {
+  const knownDate=Number.isFinite(record.publishedAt)?new Date(record.publishedAt).toISOString().slice(0,10):'';
+  const missing=!record.title||!record.company||!record.description;
+  const modelOptions=[['','Não informado'],...models];
+  const levelOptions=[['','Não informada'],...levels];
+  openDialog('Conferir dados da vaga',`<div class="fields two">
+    <p class="hint wide" role="status">${escape(notice||(missing?'Parte dos dados foi recuperada. Complete somente os campos necessários.':'Dados recuperados da fonte. Revise antes de importar.'))}</p>
+    <p class="small muted wide">${escape(target.source)} · <a href="${escape(target.url)}" target="_blank" rel="noopener noreferrer">Abrir anúncio original ↗</a></p>
+    ${input('Cargo','title',record.title??'',{required:true})}${input('Empresa','company',record.company??'',{required:true})}
+    ${select('Modelo de trabalho','model',modelOptions,record.model??'')}${select('Senioridade','level',levelOptions,record.level??'')}
+    ${input('Localização','location',record.location??'')}${input('Contrato','contract',record.contract??'')}
+    ${input('Competências exigidas','skills',(record.skills??[]).join(', '),{wide:true,placeholder:'Se a fonte não informar, o Radar analisa a descrição.'})}
+    ${input('Data de publicação','publicationDate',knownDate,{type:'date',wide:true})}
+    <label class="field wide">Descrição da vaga<textarea name="description" rows="9" placeholder="Cole a descrição somente se a fonte não disponibilizar.">${escape(record.description??'')}</textarea></label>
+    <p class="hint wide">Campos não informados permanecem em branco. O Radar usa a descrição para calcular a aderência ao seu perfil.</p>
+  </div>`,'Importar vaga',fields=>{
+    const skills=[...new Map(commaList(fields.skills).map(skill=>[normalized(skill),skill])).values()];
+    const publishedAt=fields.publicationDate===knownDate&&Number.isFinite(record.publishedAt)?record.publishedAt:fields.publicationDate?Date.parse(fields.publicationDate+'T00:00:00-03:00'):null;
+    if(publishedAt!==null&&(!Number.isFinite(publishedAt)||publishedAt>Date.now()))return 'Informe uma data de publicação válida, não futura.';
+    const existing=jobsByDate().find(job=>job.id===target.id||linkIdentity(job.url)?.id===target.id);
+    if(existing){location.hash=jobUrl(existing.id);return;}
+    const job={...fields,id:target.id,url:target.url,source:target.source,date:Date.now(),publishedAt,publicationPrecision:publishedAt===null?null:fields.publicationDate===knownDate?record.publicationPrecision??'day':'day',deadline:record.deadline??null,skills,descriptionVerified:!!record.description&&fields.description===record.description,descriptionTruncated:false};
+    data.jobs.unshift(job);
+    commit('Vaga importada.');
+    location.hash=jobUrl(job.id);
+  },missing?'Confira os dados disponíveis e preencha apenas o que estiver faltando.':'Tudo pronto para importar a oportunidade.');
+}
 function saveJob(id) {
   const job = findJob(id);
   if (!job || data.applications.some(item => item.jobId === id)) return;
