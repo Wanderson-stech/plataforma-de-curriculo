@@ -298,6 +298,28 @@ function searchPrefs(state, filters = state?.alerts) {
   };
 }
 
+async function mcpResponse(response,id=1){
+ if(!(response.headers.get('content-type')??'').includes('text/event-stream'))return response.json();
+ const stream=response.body?.getReader();
+ if(!stream)throw Error('Fluxo MCP indisponível');
+ const decoder=new TextDecoder();let buffer='';
+ try{
+   while(true){
+     const {value,done}=await stream.read();
+     if(done)buffer+=decoder.decode()+'\n\n';else buffer+=decoder.decode(value,{stream:true});
+     if(buffer.length>8_000_000)throw Error('Resposta MCP muito extensa');
+     const chunks=buffer.split(/\r?\n\r?\n/);buffer=chunks.pop();
+     for(const event of chunks){
+       const raw=event.split(/\r?\n/).filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trim()).join('\n');
+       if(!raw)continue;
+       try{const record=JSON.parse(raw);if(record.id===id)return record;}catch{}
+     }
+     if(done)break;
+   }
+ }finally{await stream.cancel().catch(()=>{});}
+ throw Error('A fonte não retornou uma resposta MCP.');
+}
+
 async function gupyToolRequest(method, params) {
   const response = await fetch(gupyEndpoint, {
     method: 'POST',
@@ -306,13 +328,7 @@ async function gupyToolRequest(method, params) {
     body: JSON.stringify({jsonrpc:'2.0',id:1,method,params})
   });
   if (!response.ok) throw new Error('Gupy indisponível');
-  let reply;
-  if ((response.headers.get('content-type') ?? '').includes('text/event-stream')) {
-    for (const event of (await response.text()).split(/\r?\n\r?\n/)) {
-      const body=event.split(/\r?\n/).filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trim()).join('\n');
-      if (body) { const record=JSON.parse(body); if (record.id===1) { reply=record; break; } }
-    }
-  } else reply=await response.json();
+  const reply=await mcpResponse(response,1);
   if (!reply?.result || reply.result.isError) throw new Error('Detalhes indisponíveis');
   return reply.result;
 }
@@ -497,28 +513,12 @@ async function gupySearch(term, prefs) {
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search_jobs', arguments: args } })
   });
   if (!response.ok) throw new Error('Gupy respondeu com status ' + response.status);
-  const mediaType = response.headers.get('content-type') ?? '';
-  let reply;
-  if (mediaType.includes('text/event-stream')) {
-    const events = (await response.text()).split(/\r?\n\r?\n/);
-    for (const event of events) {
-      const body = event.split(/\r?\n/).filter(line => line.startsWith('data:'))
-        .map(line => line.slice(5).trim()).join('\n');
-      if (!body) continue;
-      const entry = JSON.parse(body);
-      if (entry.id === 1) {
-        reply = entry;
-        break;
-      }
-    }
-  } else {
-    reply = await response.json();
-  }
+  const reply=await mcpResponse(response,1);
   const result = reply?.result;
   if (!result || result.isError) throw new Error('A busca da Gupy está indisponível');
   const item = result.content?.find(entry => entry.type === 'text');
   const record = result.structuredContent ?? (item ? JSON.parse(item.text) : null);
-  const jobs = record?.data?.data;
+  const jobs = record?.data?.data ?? record?.data?.jobs ?? record?.jobs ?? (Array.isArray(record?.data)?record.data:null);
   if (!Array.isArray(jobs)) throw new Error('A Gupy retornou um formato inesperado');
   return jobs;
 }
