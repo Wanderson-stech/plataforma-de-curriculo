@@ -375,6 +375,18 @@ function decodeEntities(value) {
   });
 }
 function pageText(value) {return decodeEntities(jobText(value)).trim();}
+function publicClassText(html,classes) {
+  for(const tag of html.matchAll(/<([a-z][\w-]*)\b[^>]*\bclass\s*=\s*["']([^"']*)["'][^>]*>/gi)){
+    if(!tag[2].split(/\s+/).some(c=>classes.includes(c)))continue;
+    const name=tag[1], from=tag.index+tag[0].length;
+    const tail=html.slice(from), pattern=new RegExp('<(/?)'+name+'\\b[^>]*>','gi');let depth=1;
+    for(const m of tail.matchAll(pattern)){
+      if(m[1])depth--;else if(!m[0].endsWith('/>'))depth++;
+      if(!depth)return pageText(tail.slice(0,m.index));
+    }
+  }
+  return '';
+}
 function parseJobPage(html,target) {
   const records=[];
   for(const match of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)){
@@ -382,13 +394,27 @@ function parseJobPage(html,target) {
       while(queue.length&&count++<200){const v=queue.shift();if(!v||typeof v!=='object')continue;if([v['@type']].flat().includes('JobPosting'))records.push(v);queue.push(...Object.values(v).filter(x=>x&&typeof x==='object'));}
     }catch{}
   }
-  // Only accept structured data for this listing, or a sole JobPosting on its canonical page.
-  const exact=records.filter(v=>[v.url,v.identifier?.value,v['@id']].some(x=>typeof x==='string'&&new RegExp('(?:^|[^0-9])'+target.id+'(?:$|[^0-9])').test(x)));
+  const exact=records.filter(v=>[v.url,v.identifier?.value,v['@id']].some(x=>(typeof x==='string'||typeof x==='number')&&new RegExp('(?:^|[^0-9])'+target.id+'(?:$|[^0-9])').test(String(x))));
   const record=exact[0]??(records.length===1?records[0]:null);
-  if(!record)return null;
-  const loc=[record.jobLocation].flat().filter(Boolean).map(v=>v.address).filter(Boolean).map(v=>[v.addressLocality,v.addressRegion,v.addressCountry?.name??v.addressCountry].filter(x=>typeof x==='string').join(', ')).filter(Boolean).join(' / ');
-  const description=fullJobText({description:record.description,responsibilities:record.responsibilities,qualifications:record.qualifications,benefits:record.jobBenefits});
-  return {title:pageText(record.title),company:pageText(record.hiringOrganization?.name),description:decodeEntities(description),location:loc,model:String(record.jobLocationType??'').toUpperCase()==='TELECOMMUTE'?'Remoto':'',level:jobLevel(record.title??''),contract:[record.employmentType].flat().filter(x=>typeof x==='string').map(x=>({FULL_TIME:'Tempo integral',PART_TIME:'Meio período',CONTRACTOR:'Contrato',TEMPORARY:'Temporário',INTERN:'Estágio'}[x]??x)).join(', '),publishedDate:record.datePosted,deadlineDate:record.validThrough,skills:typeof record.skills==='string'?record.skills.split(/[,;\n]+/).map(pageText).filter(Boolean):Array.isArray(record.skills)?record.skills.filter(x=>typeof x==='string').map(pageText):[]};
+  // LinkedIn public listing markup can include additional fields outside JSON-LD.
+  // Only use listing-specific classes, never recommendations or sign-in content.
+  const linked=target.source==='LinkedIn';
+  const field=classes=>linked?publicClassText(html,classes):'';
+  const title=pageText(record?.title)||field(['top-card-layout__title','topcard__title']);
+  const company=pageText(record?.hiringOrganization?.name)||field(['topcard__org-name-link','top-card-layout__company-name']);
+  const description=record?decodeEntities(fullJobText({description:record.description,responsibilities:record.responsibilities,qualifications:record.qualifications,benefits:record.jobBenefits})):'';
+  const publicDescription=field(['show-more-less-html__markup']);
+  if(!title||(!description&&!publicDescription))return null;
+  const loc=[record?.jobLocation].flat().filter(Boolean).map(v=>v.address).filter(Boolean).map(v=>[v.addressLocality,v.addressRegion,v.addressCountry?.name??v.addressCountry].filter(x=>typeof x==='string').join(', ')).filter(Boolean).join(' / ');
+  const criteria=field(['description__job-criteria-list']);
+  const criterion=(labels)=>{const rows=criteria.split('\n').map(x=>x.trim()).filter(Boolean);const index=rows.findIndex(x=>labels.includes(normalize(x)));return index>=0?rows[index+1]??'':'';};
+  const levelText=criterion(['seniority level','nivel de experiencia','nivel de senioridade']);
+  const levelName=normalize(levelText);
+  const level=jobLevel(title)||({'internship':'Estágio','estagio':'Estágio','entry level':'Júnior','nivel inicial':'Júnior','junior':'Júnior','senior':'Sênior'}[levelName]??'');
+  const type=criterion(['employment type','tipo de emprego','tipo de contrato']);
+  const workplace=normalize(criterion(['workplace type','modelo de trabalho','tipo de local de trabalho']));
+  const model=String(record?.jobLocationType??'').toUpperCase()==='TELECOMMUTE'?'Remoto':({'remote':'Remoto','remoto':'Remoto','hybrid':'Híbrido','hibrido':'Híbrido','on-site':'Presencial','presencial':'Presencial'}[workplace]??'');
+  return {title,company,description:description||publicDescription,location:loc||field(['topcard__flavor--bullet']),model,level,contract:[record?.employmentType].flat().filter(x=>typeof x==='string').map(x=>({FULL_TIME:'Tempo integral',PART_TIME:'Meio período',CONTRACTOR:'Contrato',TEMPORARY:'Temporário',INTERN:'Estágio'}[x]??x)).join(', ')||type,publishedDate:record?.datePosted,deadlineDate:record?.validThrough,skills:typeof record?.skills==='string'?record.skills.split(/[,;\n]+/).map(pageText).filter(Boolean):Array.isArray(record?.skills)?record.skills.filter(x=>typeof x==='string').map(pageText):[]};
 }
 async function fetchPublicJob(target) {
   // Only fixed HTTPS job-page URLs on the supported domains; never follow redirects
