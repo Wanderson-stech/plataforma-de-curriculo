@@ -280,6 +280,8 @@ function searchPrefs(state, filters = state?.alerts) {
   }));
   return {
     roles, skills, scores,
+    sources: Array.isArray(filters.sources)?filters.sources.filter(x=>['Gupy',...extraSources].includes(x)):['Gupy',...extraSources],
+    boards: configuredBoards(filters.boards??state?.alerts?.boards),
     models: preferenceList(filters.models, 3).filter(model => Object.hasOwn(modality, model)),
     levels: preferenceList(filters.levels, 4),
     city: searchCity(filters.city),
@@ -589,9 +591,148 @@ function discoveryPayload(row) {
   return { checkedAt: row?.checked_at || null, jobs: row ? JSON.parse(row.jobs) : [] };
 }
 
+
+const defaultBoards=[
+ {provider:'Ashby',slug:'nubank',name:'Nubank'},
+ {provider:'Greenhouse',slug:'inter',name:'Inter'},
+ {provider:'Greenhouse',slug:'hotmartcareersbr',name:'Hotmart'},
+ {provider:'Lever',slug:'ciandt',name:'CI&T'},
+ {provider:'Lever',slug:'despegar',name:'Despegar'},
+ {provider:'SmartRecruiters',slug:'BoschGroup',name:'Bosch'}
+];
+const extraSources=['Sólides','Encontre Jobs','Greenhouse','Lever','Ashby','SmartRecruiters'];
+function configuredBoards(value){
+ const boards=Array.isArray(value)?value:defaultBoards;
+ return boards.filter(b=>b&&['Greenhouse','Lever','Ashby','SmartRecruiters'].includes(b.provider)&&typeof b.slug==='string'&&/^[a-z0-9_.-]{1,80}$/i.test(b.slug)&&b.slug!=='.'&&b.slug!=='..'&&typeof b.name==='string').slice(0,12).map(b=>({provider:b.provider,slug:b.slug,name:b.name.slice(0,100)}));
+}
+function publicLink(raw){try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port?u.href:'';}catch{return '';}}
+function asText(value){return typeof value==='string'?value.trim():'';}
+function dateValue(value){const d=typeof value==='number'?value:typeof value==='string'?Date.parse(value):NaN;return Number.isFinite(d)&&d>0&&d<=Date.now()?d:null;}
+function jobModel(value){return ({remote:'Remoto',remoto:'Remoto',hybrid:'Híbrido',hibrido:'Híbrido',onsite:'Presencial','on-site':'Presencial',presencial:'Presencial'})[normalize(value)]??'';}
+function roleMatches(title,roles){const words=new Set(titleWords(title));return roles.some(role=>role.words.length&&role.words.every(word=>words.has(word))&&(!role.level||role.level===jobLevel(title)));}
+function makeExtra(raw,source,prefs,roles){
+ const title=asText(raw.title),company=asText(raw.company),url=publicLink(raw.url);
+ if(!title||!company||!url||!roleMatches(title,roles))return null;
+ const model=jobModel(raw.model),level=jobLevel(title),location=asText(raw.location);
+ if(prefs.models.length&&prefs.models.length<3&&!prefs.models.includes(model))return null;
+ if(prefs.levels.length&&!prefs.levels.includes(level))return null;
+ if(prefs.city&&model!=='Remoto'&&!normalize(location).includes(normalize(prefs.city)))return null;
+ const publishedAt=dateValue(raw.publishedAt),description=asText(raw.description);
+ const id=source.toLowerCase().replace(/[^a-z]/g,'')+'-'+encodeURIComponent(String(raw.id??url)).slice(0,180);
+ const searchable=' '+jobWords(title+' '+description)+' ';
+ return {id,title,company,url,source,location,model,level,contract:asText(raw.contract),description,descriptionVerified:!!description,descriptionTruncated:false,automatic:true,date:publishedAt??0,publishedAt,publicationPrecision:typeof raw.publishedAt==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(raw.publishedAt)?'day':'time',deadline:null,skills:prefs.skills.filter(skill=>searchable.includes(' '+jobWords(skill)+' ')),fit:prefs.scores?.[id]??null};
+}
+async function publicJson(url){
+ const response=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(6500),headers:{Accept:'application/json'}});
+ if(!response.ok)throw Error('HTTP '+response.status);
+ if(Number(response.headers.get('content-length'))>12_000_000)throw Error('Resposta excede limite');
+ const body=await response.text();if(body.length>12_000_000)throw Error('Resposta excede limite');
+ return JSON.parse(body);
+}
+function nestedJobRows(value){
+ const rows=[],queue=[value];let count=0;
+ while(queue.length&&count++<2500){
+  const v=queue.shift();if(!v||typeof v!=='object')continue;
+  if(!Array.isArray(v)&&(v.title||v.name||v.cargo||v.titulo||v.jobTitle||v.job_title||v.nome||v.nomeVaga)&&(v.url||v.link||v.jobUrl||v.job_url||v.applyUrl||v.apply_url||v.linkVaga||v.link_vaga||v.applicationUrl||v.application_url)){rows.push(v);continue;}
+  queue.push(...Object.values(v).filter(x=>x&&typeof x==='object'));
+ }
+ return rows;
+}
+function genericRecord(j){
+ const company=j.company??j.empresa??j.companyName??j.company_name??j.nomeEmpresa??j.employer??j.hiringOrganization;
+ const loc=j.location??j.localizacao??j.local??j.city??j.cidade;
+ return {id:j.id??j.jobId??j.vagaId??j.job_id,title:j.title??j.jobTitle??j.job_title??j.cargo??j.titulo??j.name??j.nome??j.nomeVaga,company:typeof company==='string'?company:company?.name??company?.nome,location:typeof loc==='string'?[loc,j.state??j.estado??j.uf].filter(Boolean).join(', '):[loc?.city??loc?.cidade,loc?.state??loc?.region??loc?.uf,loc?.country].filter(Boolean).join(', '),model:j.workModel??j.workplaceType??j.modalidade??j.model??j.modelo,contract:j.employmentType??j.contract??j.contrato,description:fullJobText({description:j.description??j.descricao??j.jobDescription??j.descricaoVaga,responsibilities:j.responsibilities??j.responsabilidades,requirements:j.requirements??j.requisitos,benefits:j.benefits??j.beneficios}),publishedAt:j.publishedAt??j.publishedDate??j.postedAt??j.datePosted??j.dataPublicacao??j.data_publicacao??j.publicationDate??j.data,url:j.url??j.link??j.jobUrl??j.job_url??j.applyUrl??j.apply_url??j.linkVaga??j.link_vaga??j.applicationUrl??j.application_url};
+}
+async function encontreSearch(term,prefs,roles){
+ const params=new URLSearchParams({cargo:term});if(prefs.city)params.set('cidade',prefs.city);
+ const result=await publicJson('https://encontrejobs.com.br/api/vagas?'+params);
+ const rows=nestedJobRows(result);
+ return rows.map(genericRecord).map(j=>makeExtra(j,'Encontre Jobs',prefs,roles)).filter(Boolean);
+}
+// Public MCP server: negotiate a session and inspect the tool schema before sending search arguments.
+async function solidesSearch(terms,prefs,roles){
+ const endpoint='https://mcp.solides.com.br/ats/candidate';
+ let session='',version='2025-03-26',id=0;
+ async function rpc(method,params,notification=false){
+  const body={jsonrpc:'2.0',method,params};if(!notification)body.id=++id;
+  const headers={'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':version};if(session)headers['Mcp-Session-Id']=session;
+  const response=await fetch(endpoint,{method:'POST',redirect:'error',headers,signal:AbortSignal.timeout(6500),body:JSON.stringify(body)});
+  if(!response.ok)throw Error('Sólides HTTP '+response.status);
+  session=response.headers.get('mcp-session-id')??session;
+  if(notification){await response.body?.cancel();return;}
+  let reply;
+  if((response.headers.get('content-type')??'').includes('text/event-stream')){
+   const reader=response.body.getReader();const decoder=new TextDecoder();let buffer='';
+   try{while(true){const {value,done}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});if(buffer.length>3_000_000)throw Error('Resposta extensa');const events=buffer.split(/\r?\n\r?\n/);buffer=events.pop();for(const event of events){const data=event.split(/\r?\n/).filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trim()).join('\n');if(data){const record=JSON.parse(data);if(record.id===body.id){reply=record;break;}}}if(reply)break;}}finally{await reader.cancel().catch(()=>{});}
+  }else reply=await response.json();
+  if(!reply?.result||reply.result.isError)throw Error('Consulta Sólides indisponível');
+  return reply.result;
+ }
+ const initialized=await rpc('initialize',{protocolVersion:version,capabilities:{},clientInfo:{name:'Radar pessoal',version:'1.0'}});
+ version=initialized.protocolVersion??version;
+ await rpc('notifications/initialized',{},true);
+ const list=await rpc('tools/list',{});
+ const tool=list.tools?.find(t=>/^(search_jobs|search_vacancies|buscar_vagas|listar_vagas|searchJobs|searchVacancies)$/i.test(t.name))??list.tools?.find(t=>/search|buscar|pesquisar|list/.test(t.name.toLowerCase())&&/job|vaga|vacanc/.test(t.name.toLowerCase()));
+ if(!tool)throw Error('Ferramenta de busca não identificada');
+ const schema=tool.inputSchema??{},properties=schema.properties??{};
+ const key=Object.keys(properties).find(k=>/^(query|q|term|search|searchterm|search_term|keyword|keywords|title|jobtitle|job_title|cargo|palavra_chave|position|titulo|text|searchtext)$/i.test(k));
+ if(!key)throw Error('Parâmetro de cargo não identificado');
+ const out=[];
+ for(const term of terms.slice(0,3)){
+  const args={[key]:properties[key].type==='array'?[term]:term};
+  for(const [k,v] of Object.entries(properties)){
+   if(/^(limit|pagesize|page_size|per_page|size)$/i.test(k)&&v.type==='integer')args[k]=Math.min(25,v.maximum??25);
+   if(/^(page)$/i.test(k)&&v.type==='integer'&&(schema.required??[]).includes(k))args[k]=v.minimum??1;
+   if(/^(city|cidade|location)$/i.test(k)&&v.type==='string'&&prefs.city)args[k]=prefs.city;
+  }
+  if((schema.required??[]).some(k=>!(k in args)))throw Error('A busca exige parâmetros não reconhecidos');
+  const result=await rpc('tools/call',{name:tool.name,arguments:args});
+  const values=[result.structuredContent,...(result.content??[]).filter(c=>c.type==='text').map(c=>{try{return JSON.parse(c.text)}catch{return null}})].filter(Boolean);
+  if(!values.length)throw Error('Formato da resposta Sólides não reconhecido');
+  out.push(...values.flatMap(nestedJobRows).map(genericRecord).map(j=>makeExtra(j,'Sólides',prefs,roles)).filter(Boolean));
+ }
+ return out;
+}
+async function careerBoard(board,prefs,roles){
+ const {provider,slug,name}=board,token=encodeURIComponent(slug);
+ let records=[];
+ if(provider==='Greenhouse'){
+  const base='https://boards-api.greenhouse.io/v1/boards/'+token+'/jobs';
+  const response=await publicJson(base+'?content=true');
+  if(!Array.isArray(response.jobs))throw Error('Formato Greenhouse inválido');
+  const matched=response.jobs.filter(j=>roleMatches(j.title,roles)).slice(0,8);
+  records=await Promise.all(matched.map(async j=>{
+   let detail=j;try{detail={...j,...await publicJson(base+'/'+encodeURIComponent(String(j.id)))};}catch{}
+   return {id:j.id,title:j.title,company:detail.company_name??name,location:j.location?.name,description:pageText(decodeEntities(detail.content)),url:j.absolute_url,publishedAt:detail.first_published};
+  }));
+ }else if(provider==='Lever'){
+  const base='https://api.lever.co/v0/postings/'+token;
+  const response=await publicJson(base+'?mode=json');
+  if(!Array.isArray(response))throw Error('Formato Lever inválido');
+  records=response.map(j=>({id:j.id,title:j.text,company:name,location:j.categories?.location,model:j.workplaceType,contract:j.categories?.commitment,description:[j.descriptionPlain??pageText(j.description),...(j.lists??[]).map(l=>[l.text,pageText(l.content)].filter(Boolean).join('\n')),j.additionalPlain??pageText(j.additional)].filter(Boolean).join('\n\n'),url:j.hostedUrl,publishedAt:null}));
+ }else if(provider==='Ashby'){
+  const response=await publicJson('https://api.ashbyhq.com/posting-api/job-board/'+token);
+  if(!Array.isArray(response.jobs))throw Error('Formato Ashby inválido');
+  records=response.jobs.filter(j=>j.isListed!==false).map(j=>({id:j.jobUrl,title:j.title,company:name,location:[j.location,...(j.secondaryLocations??[]).map(l=>l.location)].filter(Boolean).join(' / '),model:j.workplaceType,contract:j.employmentType,description:j.descriptionPlain??pageText(j.descriptionHtml),url:j.jobUrl,publishedAt:j.publishedAt}));
+ }else{
+  const base='https://api.smartrecruiters.com/v1/companies/'+token+'/postings';
+  const response=await publicJson(base+'?destination=PUBLIC&limit=100&q='+encodeURIComponent(roles[0]?.term??'designer'));
+  if(!Array.isArray(response.content))throw Error('Formato SmartRecruiters inválido');
+  records=await Promise.all(response.content.filter(j=>roleMatches(j.name,roles)).slice(0,8).map(async j=>{
+   let detail=j;try{detail={...j,...await publicJson(base+'/'+encodeURIComponent(String(j.id)))};}catch{}
+   const loc=detail.location??{};
+   return {id:j.id,title:j.name,company:detail.company?.name??name,location:[loc.city,loc.region,loc.country].filter(Boolean).join(', '),model:loc.remote===true?'remote':loc.type,contract:detail.typeOfEmployment?.label,description:Object.values(detail.jobAd?.sections??{}).map(x=>pageText(x?.text)).filter(Boolean).join('\n\n'),url:'https://jobs.smartrecruiters.com/'+token+'/'+encodeURIComponent(String(j.id)),publishedAt:detail.releasedDate};
+  }));
+ }
+ return records.map(j=>makeExtra(j,provider,prefs,roles)).filter(Boolean);
+}
+function dedupJobs(jobs){
+ const seen=new Set();return jobs.filter(j=>{let key=j.url;try{const u=new URL(j.url);u.search='';u.hash='';key=u.href.replace(/\/$/,'');}catch{}if(seen.has(key))return false;seen.add(key);return true;});
+}
+
 async function refreshDiscovery(db, userId, prefs) {
   const now = Date.now();
-  const criteria = JSON.stringify({ ...prefs, catalog: true, version: 4 });
+  const criteria = JSON.stringify({ ...prefs, catalog: true, version: 5 });
   const lease = now + 75_000;
   const locked = await db.prepare(
     'INSERT INTO job_discovery (user_id, lock_until) VALUES (?, ?) ' +
@@ -606,15 +747,16 @@ async function refreshDiscovery(db, userId, prefs) {
   try {
     const roles = prefs.roles.map(roleSearch);
     const terms = new Set(roles.map(role => role.term));
-    const responses = await Promise.all([...terms].map(term => gupySearch(term, prefs)));
-    const byId = new Map();
-    for (const jobs of responses) {
-      for (const entry of jobs) {
-        const match = toOpportunity(entry, prefs, roles, now);
-        if (match) byId.set(match.id, match);
-      }
-    }
-    const jobs = [...byId.values()].sort((a, b) => b.date - a.date).slice(0, 72);
+    const tasks=[];
+    if(prefs.sources.includes('Gupy')) for(const term of terms) tasks.push({source:'Gupy',run:async()=> (await gupySearch(term,prefs)).map(j=>toOpportunity(j,prefs,roles,now)).filter(Boolean)});
+    if(prefs.sources.includes('Sólides')) tasks.push({source:'Sólides',run:()=>solidesSearch([...terms],prefs,roles)});
+    if(prefs.sources.includes('Encontre Jobs')) for(const term of [...terms].slice(0,3)) tasks.push({source:'Encontre Jobs',run:()=>encontreSearch(term,prefs,roles)});
+    for(const board of prefs.boards) if(prefs.sources.includes(board.provider)) tasks.push({source:board.provider,run:()=>careerBoard(board,prefs,roles)});
+    const responses=await Promise.allSettled(tasks.map(t=>t.run()));
+    const statuses={};const byId=new Map();
+    responses.forEach((r,i)=>{const source=tasks[i].source;const status=statuses[source]??={ok:0,failed:0,count:0};if(r.status==='fulfilled'){status.ok++;status.count+=r.value.length;for(const job of r.value)byId.set(job.id,job);}else status.failed++;});
+    if(tasks.length&&responses.every(r=>r.status==='rejected'))throw Error('Todas as fontes indisponíveis');
+    const jobs=dedupJobs([...byId.values()]).sort((a,b)=>b.date-a.date).slice(0,120);
     const seen = new Set(previous ? JSON.parse(previous.seen) : []);
     const eligible = jobs.filter(job => job.fit === null || job.fit >= prefs.minimum);
     const newJobs = eligible.filter(job => !seen.has(job.id));
@@ -622,7 +764,7 @@ async function refreshDiscovery(db, userId, prefs) {
     await db.prepare(
       'UPDATE job_discovery SET criteria = ?, checked_at = ?, jobs = ?, seen = ?, lock_until = 0 WHERE user_id = ? AND lock_until = ?'
     ).bind(criteria, now, JSON.stringify(jobs), JSON.stringify(history), userId, lease).run();
-    return { checkedAt: now, jobs, newJobs, status: 'ok' };
+    return { checkedAt: now, jobs, newJobs, status: 'ok', sources:statuses };
   } catch (error) {
     await db.prepare('UPDATE job_discovery SET lock_until = 0 WHERE user_id = ? AND lock_until = ?')
       .bind(userId, lease).run();
@@ -688,5 +830,5 @@ async function handleDiscovery(request, db, pathname) {
   const prefs = searchPrefs(state, filters);
   if (!prefs) return json({ error: 'Adicione ao menos um cargo de interesse em Meus alertas.' }, 422);
   const update = await refreshDiscovery(db, userId, prefs);
-  return json({ jobs: update.jobs, checkedAt: update.checkedAt, status: update.status, newCount: update.newJobs.length });
+  return json({ jobs: update.jobs, checkedAt: update.checkedAt, status: update.status, sources:update.sources, newCount: update.newJobs.length });
 }
