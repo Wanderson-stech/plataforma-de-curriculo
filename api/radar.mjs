@@ -3,7 +3,7 @@ import { createSnapshotDatabase } from '../server/snapshot-db.mjs';
 import { createVercelBlobStore } from '../server/vercel-blob-store.mjs';
 import { createVercelApp } from '../server/vercel-app.mjs';
 import { createEmailAuth, loginSchema } from '../server/email-auth.mjs';
-import { sendLoginEmail } from '../server/resend-delivery.mjs';
+import { sendLoginEmail } from '../server/email-delivery.mjs';
 
 const env = process.env;
 const auth = createEmailAuth({

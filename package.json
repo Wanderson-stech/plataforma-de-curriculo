@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@vercel/blob": "^2.9.0",
+    "nodemailer": "^10.6.4",
     "pdfjs-dist": "6.5.438"
   }
 }
