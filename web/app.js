@@ -73,7 +73,7 @@ let toastTimer;
 let dialogAction;
 let lastTrigger;
 let draggedCard;
-const filters = { query: '', source: '', level: '', model: '', minimum: '', order: 'recent' };
+const filters = { query: '', source: '', level: '', model: '', minimum: '', publication: '', order: 'recent' };
 
 function persist({ announceErrors = true } = {}) {
   const payload = JSON.stringify(data);
@@ -189,7 +189,17 @@ function matchedSkills(job) {
   return (job.skills ?? []).filter(item => known.has(normalized(item)));
 }
 
+const publicationPeriods = [['', 'Qualquer data'], ['1', 'Última hora'], ['24', 'Últimas 24 horas'], ['168', 'Última semana'], ['720', 'Último mês']];
+function publicationDate(job) {
+  return typeof job.publishedAt==='number' && Number.isFinite(job.publishedAt) && job.publishedAt>0 ? job.publishedAt : null;
+}
+function publishedWithin(job,hours,now=Date.now()) {
+  if(!hours) return true;
+  const date=publicationDate(job);
+  return date!==null && date<=now && now-date<=Number(hours)*3600000;
+}
 function elapsed(date) {
+  if(!Number.isFinite(date)||date<=0) return 'Não informada';
   const minutes = Math.max(0, Math.floor((Date.now() - date) / 60000));
   if (!minutes) return 'Agora';
   if (minutes < 60) return 'Há ' + minutes + ' min';
@@ -206,13 +216,13 @@ function jobTable(jobs) {
   }
   return `<div class="panel jobs" tabindex="0" role="region" aria-label="Tabela de oportunidades">
     <table><thead><tr><th scope="col">Cargo / empresa</th><th scope="col">Fonte</th><th scope="col">Modelo</th>
-      <th scope="col">Aderência</th><th scope="col">Data</th><th scope="col"><span class="sr-only">Ações</span></th></tr></thead>
+      <th scope="col">Aderência</th><th scope="col">Publicação</th><th scope="col"><span class="sr-only">Ações</span></th></tr></thead>
     <tbody>${jobs.map(job => {
       const score = scoreJob(job);
       return `<tr>
         <td><a class="job-title link-button" href="${jobUrl(job.id)}">${escape(job.title)}</a><span class="job-company">${escape(job.company)}</span></td>
         <td class="muted">${escape(job.source)}</td><td>${escape(job.model)}</td>
-        <td class="fit">${score === null ? '—' : score + '%'}</td><td class="muted">${elapsed(job.date)}</td>
+        <td class="fit">${score === null ? '—' : score + '%'}</td><td class="muted">${publicationDate(job)!==null?elapsed(publicationDate(job)):'Não informada'}</td>
         <td><a class="link-button" href="${jobUrl(job.id)}" aria-label="Ver vaga de ${escape(job.title + ' na ' + job.company)}">Ver vaga</a></td>
       </tr>`;
     }).join('')}</tbody></table></div>`;
@@ -221,15 +231,15 @@ function jobTable(jobs) {
 function jobsByDate() {
   const unique = new Map([...data.jobs, ...discovery.jobs].map(job => [job.id, findJob(job.id) ?? job]));
   return [...unique.values()].filter(job => !job.deadline || job.deadline >= Date.now())
-    .sort((first, second) => second.date - first.date);
+    .sort((first, second) => (publicationDate(second)??0)-(publicationDate(first)??0) || second.date-first.date);
 }
 
 function dashboard() {
   const jobs = jobsByDate();
   const active = data.applications.filter(item => ['applied', 'interview'].includes(item.stage));
-  const fresh = jobs.filter(job => Date.now() - job.date < 86400000);
+  const fresh = jobs.filter(job => publishedWithin(job,24));
   const metrics = [
-    ['Novas oportunidades', fresh.length, 'Publicadas ou cadastradas nas últimas 24 h'],
+    ['Novas oportunidades', fresh.length, 'Publicadas nas últimas 24 h'],
     ['Alta aderência', jobs.filter(job => scoreJob(job) >= 80).length, 'A partir de 80%'],
     ['Em andamento', active.length, 'Candidaturas ativas'],
     ['Entrevistas', active.filter(item => item.stage === 'interview').length, 'Agendadas ou em avaliação']
@@ -256,6 +266,7 @@ function explore() {
     ['level', 'Senioridade', [['', 'Senioridade'], ...levels]],
     ['model', 'Modelo de trabalho', [['', 'Modelo de trabalho'], ...models]],
     ['minimum', 'Aderência mínima', [['', 'Aderência mínima'], ['60', '60% ou mais'], ['70', '70% ou mais'], ['80', '80% ou mais'], ['90', '90% ou mais']]],
+    ['publication', 'Data de publicação', publicationPeriods],
     ['order', 'Ordenação', [['recent', 'Mais recentes'], ['fit', 'Maior aderência'], ['title', 'Cargo A–Z']]]
   ];
   return page('Explorar vagas', 'Encontre oportunidades compatíveis com seus objetivos profissionais.') + `
@@ -269,6 +280,7 @@ function explore() {
         </div>
       </div>
       <div class="filter-grid">${fields.map(([name, label, values]) => `<select name="${name}" aria-label="${label}" data-filter>${options(values, filters[name])}</select>`).join('')}</div>
+      <p class="hint publication-hint">O período considera a data de publicação na fonte, não a data de cadastro no Radar. Vagas sem data ficam fora dos filtros de período. Atualize a busca para recuperar datas de vagas antigas.</p>
     </section><div id="job-results">${results()}</div>`;
 }
 
@@ -280,7 +292,7 @@ function results() {
       (!filters.source || job.source === filters.source) &&
       (!filters.level || job.level === filters.level) &&
       (!filters.model || job.model === filters.model) &&
-      (!filters.minimum || scoreJob(job) >= Number(filters.minimum));
+      (!filters.minimum || scoreJob(job) >= Number(filters.minimum)) && publishedWithin(job,filters.publication);
   });
   if (filters.order === 'fit') jobs.sort((a, b) => (scoreJob(b) ?? -1) - (scoreJob(a) ?? -1));
   if (filters.order === 'title') jobs.sort((a, b) => a.title.localeCompare(b.title, 'pt-BR'));
@@ -288,8 +300,8 @@ function results() {
   searchPage = Math.min(searchPage, totalPages);
   const start = (searchPage - 1) * pageSize;
   const sortLabel = { recent: 'Ordenado por data', fit: 'Ordenado por aderência', title: 'Ordenado por cargo' };
-  return `<div class="section-row results-head"><h2 aria-live="polite" tabindex="-1">${jobs.length} ${jobs.length === 1 ? 'oportunidade encontrada' : 'oportunidades encontradas'}</h2><p class="small muted">${sortLabel[filters.order]}</p></div>
-    ${jobTable(jobs.slice(start, start + pageSize))}
+  return `<div class="section-row results-head"><h2 aria-live="polite" tabindex="-1">${jobs.length} ${jobs.length === 1 ? 'oportunidade encontrada' : 'oportunidades encontradas'}</h2><p class="small muted">${escape(publicationPeriods.find(([value])=>value===filters.publication)?.[1]??'Qualquer data')} · ${sortLabel[filters.order]}</p></div>
+    ${!jobs.length && filters.publication ? `<div class="panel empty"><p>Nenhuma vaga publicada neste período com os filtros atuais.</p><p class="hint">Amplie o período ou atualize a busca na Gupy.</p>${button('Buscar na Gupy agora','search-jobs','secondary')}</div>` : jobTable(jobs.slice(start, start + pageSize))}
     ${totalPages > 1 ? `<div class="pagination" aria-label="Paginação de oportunidades">
       <button type="button" class="button secondary" data-action="previous" ${searchPage === 1 ? 'disabled' : ''}>Anterior</button>
       <span class="small muted">${searchPage} de ${totalPages}</span>
@@ -305,7 +317,7 @@ function detail(job) {
   const missing = (job.skills ?? []).filter(skill => !matchedSkills(job).includes(skill));
   const attention = !diagnosis?.diagnostic?.length && score !== null && missing.length ? 'Sem evidências para ' + missing.join(', ') + '.' : '';
   const saved = data.applications.find(item => item.jobId === job.id);
-  const roleMeta = [job.company, job.location, job.model, job.contract, job.source, elapsed(job.date)].filter(Boolean).join('  ·  ');
+  const roleMeta = [job.company, job.location, job.model, job.contract, job.source, publicationDate(job)!==null?elapsed(publicationDate(job)):'Publicação não informada'].filter(Boolean).join('  ·  ');
 
   return page(job.title, roleMeta) + `<div class="two-col detail-grid">
     <article class="panel description">
@@ -939,6 +951,7 @@ function importJob(source = '') {
     ${select('Modelo de trabalho', 'model', models, 'Remoto')}${select('Senioridade', 'level', levels, 'Pleno')}
     ${input('Contrato', 'contract', '', { placeholder: 'Ex.: CLT' })}
     ${input('Competências exigidas', 'skills', '', { placeholder: 'Separe por vírgula' })}
+    ${input('Data de publicação (se informada na fonte)', 'publicationDate', '', { type: 'date', wide: true })}
     ${input('Descrição da vaga', 'description', '', { type: 'textarea', wide: true })}
   </div>${sourceInput}`, 'Importar vaga', fields => {
     let url;
@@ -956,7 +969,9 @@ function importJob(source = '') {
     const detected = matches('gupy.io') || matches('gupy.com.br') ? 'Gupy' : matches('linkedin.com') ? 'LinkedIn' : 'Outra';
     if (source && detected !== source) return 'Informe um link de vaga da fonte ' + source + '.';
     const skills = [...new Map(commaList(fields.skills).map(skill => [normalized(skill), skill])).values()];
-    const job = { ...fields, url: cleanUrl, id: newId(), source: detected, date: Date.now(), skills };
+    const publishedAt=fields.publicationDate?Date.parse(fields.publicationDate+'T00:00:00-03:00'):null;
+    if(publishedAt!==null&&(!Number.isFinite(publishedAt)||publishedAt>Date.now()))return 'Informe uma data de publicação válida, não futura.';
+    const job = { ...fields, url: cleanUrl, id: newId(), source: detected, date: Date.now(), publishedAt, skills };
     data.jobs.unshift(job);
     commit('Vaga cadastrada.');
     location.hash = jobUrl(job.id);
@@ -1442,6 +1457,7 @@ content.addEventListener('change', async event => {
   }
   if (target.matches('select[data-filter]')) {
     filters[target.name] = target.value;
+    if(target.name==='publication' && target.value) {filters.order='recent';const order=content.querySelector('select[name="order"]');if(order)order.value='recent';}
     searchPage = 1;
     updateResults();
   }
