@@ -168,3 +168,107 @@ export function diagnosticScore(diagnostic) {
   const earned = unique.reduce((sum,d) => sum + weight(d) * (d.status === 'atendido' ? 1 : d.status === 'parcial' ? .5 : 0), 0);
   return Math.round(100 * earned / total);
 }
+
+
+// Local, explainable ATS matching. No external model or paid API.
+const atsTerms = [
+  ['Figma','figma'],['FigJam','figjam'],['Adobe InDesign','indesign'],['Adobe Illustrator','illustrator'],['Adobe Photoshop','photoshop'],['Adobe XD','adobe xd'],['PowerPoint','powerpoint','power point'],['Excel','excel'],['Word','microsoft word','word'],['Pacote Office','pacote office','microsoft office','office 365'],
+  ['UX Research','ux research','pesquisa com usuarios','pesquisa de usuarios','user research','pesquisa qualitativa','pesquisa quantitativa'],['Testes de usabilidade','testes de usabilidade','teste de usabilidade','usability testing'],['Entrevistas','entrevistas','interviews'],['Product Discovery','product discovery','discovery'],['Prototipação','prototipacao','prototipos','prototipo','prototyping'],['Wireframes','wireframes','wireframe'],['Design System','design system','design systems','sistema de design'],['Design tokens','design tokens','tokens de design'],['UI Design','ui design','design de interface','interfaces digitais','design visual'],['UX Design','ux design','experiencia do usuario','user experience'],['Arquitetura da informação','arquitetura da informacao','information architecture'],['Mapeamento de fluxos','mapeamento de fluxos','user flows','fluxogramas','fluxos de usuario','jornada do usuario','journey mapping'],['UX Writing','ux writing','content design'],['Acessibilidade','acessibilidade','accessibility','wcag'],['Design responsivo','design responsivo','responsive design'],['Handoff','handoff','handover'],['Testes A/B','teste a/b','testes a/b','a/b testing','experimentacao'],['Análise de dados','analise de dados','data analysis'],['Métricas de produto','metricas de produto','indicadores','kpis','product metrics'],['GA4','ga4','google analytics'],['BigQuery','bigquery'],['Benchmarking','benchmark','benchmarking','analise competitiva'],['Colaboração multidisciplinar','colaboracao multidisciplinar','times multidisciplinares','cross functional','stakeholders'],['Metodologias ágeis','metodologias ageis','agile','scrum'],['Apresentações','apresentacoes','apresentacao de projetos'],['Infográficos','infograficos','infografico'],['Diagramação','diagramacao'],['Iconografia','iconografia','icones'],['Identidade visual','identidade visual','branding','padroes visuais'],['E-commerce','e-commerce','ecommerce','comercio eletronico'],['Martech','martech'],['CRM','crm'],['Personalização','personalizacao','personalization'],['Retenção','retencao','retention'],['Conversão','conversao','conversion'],['HTML','html'],['CSS','css'],['JavaScript','javascript'],['SQL','sql'],['React','react'],['Git','git'],['GitHub','github'],['Miro','miro'],['Maze','maze'],['Jira','jira'],['Inglês','ingles','english'],['Português','portugues','portuguese'],['Portfólio','portfolio'],['Formação','formacao','graduacao','ensino superior','bachelor'],['Experiência profissional','anos de experiencia','ano de experiencia','years of experience']
+];
+const atsNorm = value => clean(value).replace(/[^\p{L}\p{N}+#/.-]+/gu,' ').trim();
+function termIn(value, alias) {
+  const normalized=atsNorm(value), term=atsNorm(alias);
+  const escaped=term.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&');
+  return !!term && new RegExp('(?:^|[^\\p{L}\\p{N}])'+escaped+'(?:$|[^\\p{L}\\p{N}])','u').test(normalized);
+}
+const aliasesIn = (text,aliases) => aliases.some(alias=>termIn(text,alias));
+const compact = value => String(value ?? '').replace(/\s+/g,' ').trim();
+const uniqueText = values => [...new Map(values.filter(Boolean).map(v=>[clean(v),v])).values()];
+function requirementRows(job) {
+  const text=String(job.description ?? '');
+  const marked=text.replace(/(requisitos e qualificações|requisitos obrigatórios|requisitos|qualificações|diferenciais|desejável|desejaveis|responsabilidades e atribuições|responsabilidades|informações adicionais|benefícios)(?=\s|[A-ZÀ-Ú:]|$)/gi, m=>'\n'+m+'\n');
+  let section='nao_especificado';
+  const segments=[];
+  for(const raw of marked.split(/\n+|[;•·]+|(?<=[.!?])\s+(?=[A-ZÀ-Ú])/u)) {
+    const line=compact(raw);
+    if(!line) continue;
+    const n=clean(line).replace(/:$/,'');
+    if(/^(beneficios|informacoes adicionais)$/.test(n)){section='ignore';continue;}
+    if(/^(diferenciais|desejavel|desejaveis)$/.test(n)){section='desejavel';continue;}
+    if(/^(requisitos e qualificacoes|requisitos obrigatorios|requisitos|qualificacoes)$/.test(n)){section='obrigatorio';continue;}
+    if(/^responsabilidades( e atribuicoes)?$/.test(n)){section='nao_especificado';continue;}
+    if(section!=='ignore') segments.push({quote:line,priority:section,explicit:section!=='nao_especificado'});
+  }
+  for(const req of job.requirements ?? []) if(typeof req==='string'&&req.trim()) segments.push({quote:compact(req),priority:'obrigatorio',explicit:true});
+  for(const duty of job.duties ?? []) if(typeof duty==='string'&&duty.trim()) segments.push({quote:compact(duty),priority:'nao_especificado',explicit:false});
+  if(!job.automatic) for(const skill of job.skills ?? []) if(skill?.trim()) segments.push({quote:compact(skill),priority:'nao_especificado',explicit:true});
+  const rows=new Map();
+  const add=(name,aliases,seg)=>{
+    const key=clean(name);
+    const priority=/desejavel|diferencial|nice to have|preferencial/.test(clean(seg.quote))?'desejavel':seg.priority;
+    const prior=rows.get(key);
+    const weight=p=>p==='obrigatorio'?2:p==='desejavel'?1:0;
+    if(!prior||weight(priority)>weight(prior.priority)) rows.set(key,{requirement:name,aliases,quote:seg.quote,priority});
+  };
+  for(const seg of segments) {
+    const hits=atsTerms.filter(([name,...aliases])=>aliasesIn(seg.quote,aliases));
+    for(const [name,...aliases] of hits) add(name,aliases,seg);
+    if(!hits.length && seg.explicit && seg.quote.length>3) add(seg.quote.length>110?seg.quote.slice(0,107)+'…':seg.quote,[seg.quote],seg);
+  }
+  return [...rows.values()];
+}
+
+export function analyzeLocalJob(profile,job,skills=[]) {
+  const requirements=requirementRows(job);
+  const general=generalSources(profile,skills);
+  const evidence=(profile.experiences ?? []).flatMap(x=>experienceSources(x).map(text=>({id:x.id,text})));
+  const generalEvidence=general.map(text=>({id:'__perfil__',text}));
+  return requirements.map(req=>{
+    const matching=[...evidence,...generalEvidence].filter(e=>aliasesIn(e.text,req.aliases));
+    const proof=matching.find(e=>e.id!=='__perfil__'&&e.text.length>32) ?? matching.find(e=>e.text.length>32) ?? matching[0];
+    const strict=/\b(avancad[oa]|fluente|pleno dominio|conhecimento pleno|especialista|expert|anos? de experiencia|graduacao|formacao|ensino superior|bachelor|obrigatorio certificado)\b/.test(clean(req.quote)) || ['Formação','Experiência profissional'].includes(req.requirement);
+    const negated=proof&&/\b(nao possuo|sem experiencia|nao tenho|nao demonstrad[oa]|nao confirmad[oa]|iniciado|em andamento)\b/.test(clean(proof.text));
+    const selfDeclared=proof&&(proof.id==='__perfil__'||proof.text.length<=32);
+    const status=!proof||negated?'nao_demonstrado':strict||selfDeclared?'parcial':'atendido';
+    return {requirement:req.requirement,quote:req.quote,priority:req.priority,status,evidence:proof&&!negated?[proof]:[],note:status==='atendido'?'Termo ou equivalente encontrado em uma atividade do perfil. Revise a equivalência e o contexto.':status==='parcial'?'Há referência no perfil, mas o nível, a formação ou a aplicação específica precisa ser confirmada.':'Não foi localizada evidência direta pela análise automática. Isso não confirma ausência da competência.'};
+  });
+}
+
+export function localResume(profile, job, skills=[]) {
+  const diagnostic=analyzeLocalJob(profile,job,skills);
+  const terms=diagnostic.filter(d=>d.status!=='nao_demonstrado').map(d=>atsTerms.find(t=>t[0]===d.requirement)?.slice(1)??[d.requirement]);
+  const relevance=text=>terms.reduce((n,aliases)=>n+(aliasesIn(text,aliases)?1:0),0);
+  const relevantSkills=skills.map((skill,i)=>({skill,i,score:relevance(skill)})).sort((a,b)=>b.score-a.score||a.i-b.i);
+  const chosen=relevantSkills.filter(s=>s.score>0).map(s=>s.skill);
+  const prioritized=uniqueText(chosen.length?chosen.slice(0,14):skills.slice(0,8));
+  const selected=(profile.experiences??[]).map(x=>x.id);
+  const adaptations=(profile.experiences??[]).map(x=>{
+    const activity=uniqueText([...lines(x.activities),...lines(x.description)].filter(t=>t.length>24));
+    const outcomes=uniqueText((x.evidence??[]).filter(t=>typeof t==='string'&&t.length>24&&!/nao (confirmad|usar|declarar)|revalidacao|precisam ser conciliados/i.test(clean(t))));
+    const ranked=[...activity.map((text,i)=>({text,i,score:relevance(text)})),...outcomes.map((text,i)=>({text,i:activity.length+i,score:relevance(text)}))]
+      .sort((a,b)=>b.score-a.score||a.i-b.i);
+    const picked=uniqueText(ranked.map(r=>r.text)).slice(0,4);
+    return {id:x.id,bullets:picked.map(source=>({text:source.replace(/^[-•]\s*/,''),sources:[source]}))};
+  }).filter(a=>a.bullets.length);
+  const summaryBase=compact(profile.summary);
+  const firstSentence=summaryBase.match(/^.*?[.!?](?=\s|$)/)?.[0]??summaryBase;
+  const summary=[firstSentence||compact(profile.role),prioritized.length?'Competências cadastradas relevantes para a oportunidade: '+prioritized.slice(0,8).join(', ')+'.':''].filter(Boolean).join(' ');
+  const gaps=diagnostic.filter(d=>d.status==='nao_demonstrado');
+  const partial=diagnostic.filter(d=>d.status==='parcial');
+  const audit=[
+    'Análise local por regras e correspondência de termos. Não é uma avaliação por IA generativa nem um resultado oficial de ATS.',
+    diagnostic.length?'Aderência calculada sobre '+diagnostic.length+' requisitos identificados automaticamente; outros critérios podem não ter sido reconhecidos.':'Não foram identificados requisitos suficientes para estimar aderência. Confira a descrição da vaga.',
+    ...(gaps.filter(d=>d.priority==='obrigatorio').length?['Priorize a revisão destes requisitos obrigatórios sem evidência: '+gaps.filter(d=>d.priority==='obrigatorio').map(d=>d.requirement).slice(0,6).join('; ')+'.']:[]),
+    ...(partial.length?['Confirme nível de domínio, formação ou exemplos de aplicação de: '+partial.map(d=>d.requirement).slice(0,6).join('; ')+'.']:[]),
+    ...(chosen.length?['Destaque no portfólio exemplos reais relacionados a '+chosen.slice(0,5).join(', ')+'.']:['Revise o perfil e a descrição: poucas competências coincidiram com a vaga.']),
+    'Revise o resumo e as atividades selecionadas. O Radar prioriza registros existentes, sem inventar cargos, ferramentas, experiências ou resultados.'
+  ];
+  return {source:'local',summary,selected,skills:prioritized,adaptations,diagnostic,audit,projects:'',fullDescription:job.description??'',promptVersion:4};
+}
+
+export function rolesFromProfile(profile) {
+  const objective=String(profile.goal??'').split(/[.!?\n]/)[0];
+  const roles=objective.split(/[,;|]/).map(s=>s.trim()).filter(s=>s.length>=3&&s.length<=75&&!/^(interesse|busco|atuacao|objetivo|foco)\b/i.test(s));
+  if(roles.length) return uniqueText(roles).slice(0,6);
+  return uniqueText(String(profile.role??'').split(/[|,;]/).map(s=>s.trim()).filter(s=>s.length>=3&&s.length<=75)).slice(0,3);
+}
