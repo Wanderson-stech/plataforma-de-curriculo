@@ -128,7 +128,7 @@ tbody tr:hover { background: #f7faf7; }
 .search-actions { gap: 8px; justify-content: flex-end; }
 .search-actions .button { min-height: 42px; }
 .alert-group .tags + .small { margin-top: 8px; }
-.filter-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; }
+.filter-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea { display: block; min-width: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); font-size: 13px; line-height: 1.35; }
 input::placeholder, textarea::placeholder { color: var(--muted); }
 select { width: 100%; min-height: 36px; padding-right: 22px; }
@@ -443,3 +443,5 @@ dialog .dialog-error { color: #922f26; font-size: 13px; }
 .manual-ats > summary { cursor: pointer; color: var(--brand); padding: 10px 0; font-size: 14px; font-weight: 550; }
 .manual-ats .resume-assistant { margin-bottom: 0; }
 @media (max-width: 760px) { .career-assistant { align-items: stretch; flex-direction: column; padding: 16px 14px; } .career-assistant > .button { align-self: flex-start; } }
+
+.publication-hint { margin: 12px 0 0; }
