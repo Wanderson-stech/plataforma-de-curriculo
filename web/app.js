@@ -195,6 +195,7 @@ function publicationDate(job) {
 }
 function publishedWithin(job,hours,now=Date.now()) {
   if(!hours) return true;
+  if(Number(hours)===1 && job.publicationPrecision==='day') return false;
   const date=publicationDate(job);
   return date!==null && date<=now && now-date<=Number(hours)*3600000;
 }
@@ -971,7 +972,7 @@ function importJob(source = '') {
     const skills = [...new Map(commaList(fields.skills).map(skill => [normalized(skill), skill])).values()];
     const publishedAt=fields.publicationDate?Date.parse(fields.publicationDate+'T00:00:00-03:00'):null;
     if(publishedAt!==null&&(!Number.isFinite(publishedAt)||publishedAt>Date.now()))return 'Informe uma data de publicação válida, não futura.';
-    const job = { ...fields, url: cleanUrl, id: newId(), source: detected, date: Date.now(), publishedAt, skills };
+    const job = { ...fields, url: cleanUrl, id: newId(), source: detected, date: Date.now(), publishedAt, publicationPrecision: publishedAt===null?null:'day', skills };
     data.jobs.unshift(job);
     commit('Vaga cadastrada.');
     location.hash = jobUrl(job.id);
