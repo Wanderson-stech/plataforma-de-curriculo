@@ -5,7 +5,7 @@ Radar é um espaço pessoal para organizar uma busca de emprego. O projeto come�
 - Cadastre vagas pelo link original e busque por cargo, empresa e palavra-chave.
 - Compare as competências do perfil com os requisitos informados para cada vaga.
 - Organize candidaturas em quatro etapas, com anotações e movimentação pelo quadro.
-- Revise o conteúdo do currículo e exporte um PDF com texto selecionável.
+- Revise o conteúdo do currículo e exporte um PDF com texto selecionável. O Radar lê o arquivo antes do download e confirma o conteúdo, a ordem e a coluna.
 - Ative a busca na Gupy com os filtros de cargo, cidade, modalidade, senioridade e aderência.
 
 A busca automática consulta o [MCP oficial da Gupy para candidatos](https://candidatos.gupy.io/ia-para-pessoas-candidatas) e mostra o link da publicação original. Em Meus alertas, adicione os cargos e clique em **Buscar na Gupy agora** para consultar os filtros preenchidos. Para receber alertas automáticos, ative os alertas e salve as preferências. A aderência mínima é aplicada aos alertas. O Radar envia os termos de cargo e os filtros de cidade e modalidade à fonte. A comparação com as competências acontece no servidor do Radar. Vagas de outras fontes podem ser adicionadas pelo link.
@@ -17,10 +17,19 @@ No ambiente hospedado, a tarefa vinculada ao Site pode acionar `POST /api/discov
 Requer Node.js 22.13 ou superior.
 
 ~~~sh
+npm ci
 npm start
 ~~~
 
 Acesse http://127.0.0.1:4173. O servidor local escuta somente nesse endereço e guarda os dados em SQLite no diretório ignorado `.radar-local/`.
+
+## Geração e verificação do currículo
+
+Com a credencial `OPENAI_API_KEY` configurada no servidor, **Gerar com Sol 6.2** pede uma sugestão ao `gpt-6.2-sol` com esforço `xhigh`. O Radar usa a descrição da vaga e os dados profissionais cadastrados para sugerir um resumo e priorizar experiências e competências. Revise a sugestão antes de salvar uma versão.
+
+Cada geração inclui regras de adaptação factual, priorização de termos comprovados e formatação simples. [Guia de currículos de Harvard](https://careerservices.fas.harvard.edu/resources/create-a-strong-resume/) · [Leitura de currículos no Greenhouse](https://support.greenhouse.io/hc/en-us/articles/200989175-Unsuccessful-resume-parse)
+
+O verificador extrai o texto do PDF gerado com PDF.js. Ele compara o conteúdo na ordem esperada e confere o alinhamento e os limites de página. O resultado na tela se aplica ao arquivo exportado.
 
 ## Código e hospedagem
 

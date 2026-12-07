@@ -1,7 +1,10 @@
 const windows1252 = new Map([
-  ['€', 128], ['…', 133], ['‘', 145], ['’', 146], ['“', 147], ['”', 148],
-  ['•', 149], ['–', 150], ['—', 151], ['™', 153]
+  ['€', 128], ['‚', 130], ['ƒ', 131], ['„', 132], ['…', 133], ['†', 134], ['‡', 135],
+  ['ˆ', 136], ['‰', 137], ['Š', 138], ['‹', 139], ['Œ', 140], ['Ž', 142], ['‘', 145],
+  ['’', 146], ['“', 147], ['”', 148], ['•', 149], ['–', 150], ['—', 151], ['˜', 152],
+  ['™', 153], ['š', 154], ['›', 155], ['œ', 156], ['ž', 158], ['Ÿ', 159]
 ]);
+const lineWidth = 499;
 
 function pdfString(text) {
   return Array.from(text, character => {
@@ -13,15 +16,35 @@ function pdfString(text) {
   }).join('');
 }
 
-function wrap(text, width) {
-  return text.split(/\r?\n/).flatMap(paragraph => {
-    const words = paragraph.trim().split(/\s+/).flatMap(word => word.match(new RegExp('.{1,' + width + '}', 'gu')) ?? []);
-    return words.reduce((lines, word) => {
-      const last = lines.at(-1);
-      if (last && last.length + word.length + 1 <= width) lines[lines.length - 1] += ' ' + word;
-      else lines.push(word);
-      return lines;
-    }, []);
+function wordWidth(text) {
+  // Conservative advances for Helvetica and Helvetica-Bold, in em.
+  return Array.from(text.normalize('NFD')).reduce((width, character) => {
+    if (/\p{Mark}/u.test(character)) return width;
+    if (/[ .,:;!ilI'|\x60]/.test(character)) return width + 0.37;
+    if (/[MWmw@]/.test(character)) return width + 1.03;
+    if (/[a-z0-9]/.test(character)) return width + 0.69;
+    return width + 1.03;
+  }, 0);
+}
+
+function wrap(text, size) {
+  return text.normalize('NFC').split(/\r?\n/).flatMap(paragraph => {
+    if (!paragraph.trim()) return [];
+    const lines = [];
+    let text = '';
+    let width = 0;
+    for (const word of paragraph.trim().split(/\s+/)) {
+      const advance = wordWidth(word);
+      if (text && (width + 0.37 + advance) * size > lineWidth) {
+        lines.push({ text, size: Math.min(size, Math.floor(lineWidth / width * 100) / 100) });
+        text = '';
+        width = 0;
+      }
+      width += text ? 0.37 + advance : advance;
+      text = text ? text + ' ' + word : word;
+    }
+    lines.push({ text, size: Math.min(size, Math.floor(lineWidth / width * 100) / 100) });
+    return lines;
   });
 }
 
@@ -29,14 +52,13 @@ export function createPdf(rows) {
   const streams = [[]];
   let y = 790;
   for (const row of rows) {
-    const size = row.size ?? 11;
     y -= row.gap ?? 0;
-    for (const line of wrap(row.text, Math.floor(84 * 11 / size))) {
+    for (const { text, size } of wrap(row.text, row.size ?? 11)) {
       if (y < 53) {
         streams.push([]);
         y = 790;
       }
-      streams.at(-1).push('BT /' + (row.bold ? 'F2' : 'F1') + ' ' + size + ' Tf 1 0 0 1 46 ' + y + ' Tm (' + pdfString(line) + ') Tj ET');
+      streams.at(-1).push('BT /' + (row.bold ? 'F2' : 'F1') + ' ' + size + ' Tf 1 0 0 1 46 ' + y + ' Tm (' + pdfString(text) + ') Tj ET');
       y -= size + 4;
     }
   }

@@ -1,5 +1,6 @@
 import { initialData, levels, models, stages } from './data.js';
 import { createPdf } from './pdf.js';
+import { validateResumePdf } from './pdf-validation.js';
 import { recoverWorkspace } from './legacy.js';
 
 const content = document.querySelector('main');
@@ -40,6 +41,11 @@ const pageSize = 5;
 let data = initialData();
 let discovery = { jobs: [], checkedAt: null };
 let searching = false;
+let verifyingPdf = false;
+let pdfReport;
+let aiConfigured = false;
+let generatingResume = false;
+const resumeSuggestions = new Map();
 let revision = 0;
 let ready = false;
 let saveQueue = Promise.resolve();
@@ -395,17 +401,27 @@ function resume(job) {
   const subtitle = [job.title, job.company, 'Versão ' + String(selection.version ?? 1).padStart(2, '0')].join(' · ');
   const blocks = resumeBlocks(selection);
   const summary = blocks.find(([heading]) => heading === 'Resumo profissional');
+  const report = pdfReport?.jobId === job.id && pdfReport.content === JSON.stringify(resumeRows(selection)) ? pdfReport : null;
   return page('Preparar currículo', subtitle) + `<div class="two-col resume-grid">
     <section class="panel resume-controls"><h2>Conteúdo selecionado</h2><p class="hint">Revise as evidências utilizadas para esta vaga.</p><hr class="rule">
       <h3>Experiências</h3>
       ${selection.experiences.length ? list(selection.experiences.map(item => item.title), 'checklist') : '<p class="hint">Nenhuma experiência selecionada.</p>'}
       <h3 class="skills-title">Competências priorizadas</h3><div class="tags">${selection.skills.map(tag).join('') || '<p class="hint">Nenhuma competência selecionada.</p>'}</div><hr class="rule">
-      <h3>Verificação ATS</h3>${list(['Estrutura de coluna única', 'Texto selecionável', 'Conteúdo baseado no perfil'], 'checklist')}
+      <h3>Verificação do PDF para ATS</h3>
+      <div id="pdf-report" class="pdf-report" aria-live="polite">${pdfReportText(report)}</div>
       <p class="small warning">${profile.name ? 'Revise seus dados antes de enviar o currículo.' : 'Preencha o nome no seu perfil para exportar o currículo.'}</p>
       <div class="action-row">
-        ${button('Revisar conteúdo', 'review-resume', 'secondary', job.id)}
-        ${button('Exportar currículo', 'export-resume', 'primary', job.id)}
+        ${aiConfigured ? `<button type="button" class="button secondary" data-action="generate-resume" data-id="${escape(job.id)}" ${generatingResume ? 'disabled' : ''}>
+          ${generatingResume ? 'Gerando…' : 'Gerar com Sol 6.2'}
+        </button>` : ''}
+        ${button(resumeSuggestions.has(job.id) ? 'Revisar sugestão' : 'Revisar conteúdo', 'review-resume', 'secondary', job.id)}
+        <button type="button" class="button primary" data-action="export-resume" data-id="${escape(job.id)}" ${verifyingPdf ? 'disabled' : ''}>
+          ${verifyingPdf ? 'Verificando PDF…' : 'Exportar currículo'}
+        </button>
       </div>
+      <p class="hint resume-ai-caption">${aiConfigured
+        ? 'Ao gerar com IA, o Radar envia à OpenAI os dados profissionais e a descrição da vaga. Modelo Sol 6.2 com esforço extra alto.'
+        : 'A geração com Sol 6.2 aguarda a conexão com a API da OpenAI.'}</p>
     </section>
     <section class="panel preview" aria-label="Prévia do documento">Prévia do documento
       <article class="paper"><h2>${escape(profile.name || 'Nome do profissional')}</h2>
@@ -423,6 +439,15 @@ function resume(job) {
 
 function experienceBullets(item) {
   return [...lineList(item.activities || item.description), ...item.evidence];
+}
+
+function pdfReportText(report) {
+  if (verifyingPdf) return '<p class="hint">Lendo o texto e a estrutura do PDF…</p>';
+  if (!report) return '<p class="hint">O Radar verifica o arquivo ao exportar.</p>';
+  if (!report.checks) return '<p class="hint warning">A leitura do PDF falhou. Tente exportar novamente.</p>';
+  return `<ul class="pdf-checks">${report.checks.map(check =>
+    `<li class="${check.passed ? 'positive' : 'warning'}">${check.passed ? 'Verificado' : 'Requer revisão'} · ${escape(check.label)}</li>`
+  ).join('')}</ul>`;
 }
 
 function alertMatches() {
@@ -752,19 +777,58 @@ function prepareResume(id) {
 
 function editResume(id) {
   const job = findJob(id);
-  const selection = resumeSelection(job);
-  const selectedIds = new Set(selection.experiences.map(item => item.id));
+  if (!job) return;
+  const existing = resumeSelection(job);
+  const suggestion = resumeSuggestions.get(id);
+  const selection = suggestion ?? existing;
+  const selectedIds = new Set(suggestion?.selected ?? existing.experiences.map(item => item.id));
   const choices = data.profile.experiences.map(item => `<label><input type="checkbox" name="experience" value="${escape(item.id)}" ${selectedIds.has(item.id) ? 'checked' : ''}>${escape(item.title + ' · ' + item.company)}</label>`).join('');
-  openDialog('Revisar currículo', `<div class="fields">
+  openDialog(suggestion ? 'Revisar sugestão do Sol 6.2' : 'Revisar currículo', `<div class="fields">
     ${input('Resumo profissional', 'summary', selection.summary, { type: 'textarea' })}
     <div><h3>Experiências</h3><div class="choices">${choices || '<p class="hint">Cadastre experiências no seu perfil.</p>'}</div></div>
     ${input('Competências', 'skills', selection.skills.join(', '), { placeholder: 'Separe por vírgula' })}
   </div>`, 'Salvar versão', (fields, form) => {
     data.resumes[id] = { summary: fields.summary, selected: new FormData(form).getAll('experience'),
-      skills: commaList(fields.skills), version: (selection.version ?? 1) + 1 };
+      skills: commaList(fields.skills), version: (existing.version ?? 1) + 1 };
+    resumeSuggestions.delete(id);
     commit('Versão do currículo salva.');
     render();
   });
+}
+
+async function readResumeGenerationStatus() {
+  try {
+    const response = await fetch('./api/resume', { cache: 'no-store' });
+    if (response.ok) aiConfigured = (await response.json()).configured === true;
+  } catch {
+    aiConfigured = false;
+  }
+}
+
+async function generateResume(id) {
+  if (!aiConfigured || generatingResume || !findJob(id)) return;
+  const origin = location.hash;
+  generatingResume = true;
+  render();
+  let suggestion;
+  try {
+    const response = await fetch('./api/resume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId: id })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    suggestion = result;
+    resumeSuggestions.set(id, suggestion);
+  } catch (error) {
+    message(error.message || 'Não foi possível gerar a sugestão. Tente novamente.');
+  } finally {
+    generatingResume = false;
+    if (route === 'curriculos') render();
+  }
+  if (suggestion && location.hash === origin && !dialog.open) editResume(id);
+  else if (suggestion) message('Sua sugestão está pronta em Currículos.');
 }
 
 function download(content, filename) {
@@ -776,14 +840,8 @@ function download(content, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
-function exportResume(id) {
-  const job = findJob(id);
-  const selection = resumeSelection(job);
+function resumeRows(selection) {
   const profile = data.profile;
-  if (!profile.name.trim()) {
-    message('Preencha o nome em Meu perfil antes de exportar.');
-    return;
-  }
   const rows = [
     { text: profile.name || 'Nome do profissional', size: 21, bold: true },
     { text: [profile.role, profile.location].filter(Boolean).join(' | ') },
@@ -802,9 +860,54 @@ function exportResume(id) {
     }
   }
   for (const [heading, value] of blocks) if (heading !== 'Resumo profissional') block(heading, value);
+  return rows;
+}
+
+async function exportResume(id) {
+  if (verifyingPdf) return;
+  const job = findJob(id);
+  if (!job) return;
+  const profile = data.profile;
+  if (!profile.name.trim()) {
+    message('Preencha o nome em Meu perfil antes de exportar.');
+    return;
+  }
+  const rows = resumeRows(resumeSelection(job));
+  const contents = JSON.stringify(rows);
   const name = normalized(profile.name).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  download(createPdf(rows), 'curriculo-' + (name || 'radar') + '.pdf');
-  message('Currículo em PDF gerado.');
+  const refreshReport = () => {
+    const report = document.querySelector('#pdf-report');
+    const buttonElement = document.querySelector('[data-action="export-resume"]');
+    if (!report || !buttonElement) return;
+    const current = buttonElement.dataset.id === id && contents === JSON.stringify(resumeRows(resumeSelection(job)));
+    report.innerHTML = pdfReportText(current ? pdfReport : null);
+    buttonElement.disabled = verifyingPdf;
+    buttonElement.textContent = verifyingPdf ? 'Verificando PDF…' : 'Exportar currículo';
+  };
+  verifyingPdf = true;
+  pdfReport = null;
+  refreshReport();
+  try {
+    const file = createPdf(rows);
+    const result = await validateResumePdf(file, rows);
+    pdfReport = { ...result, content: contents, jobId: id };
+    if (!result.passed) {
+      message('O PDF precisa de revisão. Confira o resultado da verificação.');
+      return;
+    }
+    if (contents !== JSON.stringify(resumeRows(resumeSelection(job)))) {
+      message('O conteúdo foi alterado. Exporte a versão atual para verificá-la.');
+      return;
+    }
+    download(file, 'curriculo-' + (name || 'radar') + '.pdf');
+    message('PDF verificado e pronto para download.');
+  } catch {
+    pdfReport = { content: contents, jobId: id };
+    message('Não foi possível verificar o PDF. Tente novamente.');
+  } finally {
+    verifyingPdf = false;
+    refreshReport();
+  }
 }
 
 function setAlertRole() {
@@ -847,7 +950,7 @@ const actions = {
   },
   'profile-save': () => saveProfile(), experience: editExperience, evidence: addEvidence,
   application: stage => applicationEditor('', stage || 'saved'), 'edit-application': applicationEditor,
-  resume: prepareResume, 'review-resume': editResume, 'export-resume': exportResume,
+  resume: prepareResume, 'generate-resume': generateResume, 'review-resume': editResume, 'export-resume': exportResume,
   'alert-active': (_, target) => alterAlerts('alert-active', target),
   'alert-toggle': (_, target) => alterAlerts('alert-toggle', target),
   'remove-role': (_, target) => alterAlerts('remove-role', target),
@@ -984,7 +1087,7 @@ async function initialize() {
     }
     ready = true;
     if (!data.profile.experiences.length) profileTab = 'personal';
-    await readDiscovery();
+    await Promise.all([readDiscovery(), readResumeGenerationStatus()]);
     if (syncStatus.textContent === 'Carregando…') syncStatus.textContent = 'Espaço pessoal';
     render();
     if (automaticSearchEnabled() && (!discovery.checkedAt || Date.now() - discovery.checkedAt >= 2 * 60 * 60_000)) {
