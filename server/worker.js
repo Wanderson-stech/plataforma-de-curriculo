@@ -287,6 +287,92 @@ function searchPrefs(state, filters = state?.alerts) {
   };
 }
 
+async function gupyToolRequest(method, params) {
+  const response = await fetch(gupyEndpoint, {
+    method: 'POST',
+    headers: {'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-03-26'},
+    signal: AbortSignal.timeout(9000),
+    body: JSON.stringify({jsonrpc:'2.0',id:1,method,params})
+  });
+  if (!response.ok) throw new Error('Gupy indisponível');
+  let reply;
+  if ((response.headers.get('content-type') ?? '').includes('text/event-stream')) {
+    for (const event of (await response.text()).split(/\r?\n\r?\n/)) {
+      const body=event.split(/\r?\n/).filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trim()).join('\n');
+      if (body) { const record=JSON.parse(body); if (record.id===1) { reply=record; break; } }
+    }
+  } else reply=await response.json();
+  if (!reply?.result || reply.result.isError) throw new Error('Detalhes indisponíveis');
+  return reply.result;
+}
+function jobText(value) {
+  if (Array.isArray(value)) return value.map(jobText).filter(Boolean).join('\n');
+  if (typeof value !== 'string') return '';
+  return value.replace(/<\s*br\s*\/?\s*>/gi,'\n').replace(/<\/(?:p|div|li|h[1-6]|ul|ol)>/gi,'\n')
+    .replace(/<li\b[^>]*>/gi,'• ').replace(/<[^>]*>/g,' ')
+    .replace(/&(amp|lt|gt|quot|apos|nbsp|#39|#34);/gi,(_,k)=>({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' ','#39':"'",'#34':'"'}[k.toLowerCase()]))
+    .replace(/[^\S\n]+/g,' ').replace(/ *\n */g,'\n').replace(/\n{3,}/g,'\n\n').trim();
+}
+function fullJobText(job) {
+  const parts=[];
+  const add=(label,value)=>{const t=jobText(value);if(t && !parts.some(p=>p.includes(t))) parts.push(label?label+'\n'+t:t)};
+  add('',job.description);
+  add('Responsabilidades',job.responsibilities ?? job.duties);
+  add('Requisitos e qualificações',job.prerequisites ?? job.requirements ?? job.qualifications);
+  add('Informações adicionais',job.additionalInformation ?? job.additionalInfo);
+  add('Benefícios',job.benefits);
+  return parts.join('\n\n');
+}
+function publicGupyId(job) {
+  const automatic = /^gupy-(\d+)$/.exec(job?.id ?? '');
+  if (automatic) return Number(automatic[1]);
+  const safe=safeGupyUrl(job?.url);
+  if (!safe) return null;
+  const match=/\/jobs\/(\d+)(?:\/|$)/.exec(new URL(safe).pathname);
+  return match ? Number(match[1]) : null;
+}
+async function gupyJobDetails(id) {
+  const list=await gupyToolRequest('tools/list',{});
+  const tool=list.tools?.find(t=>t.name==='get_job_by_id');
+  const properties=tool?.inputSchema?.properties ?? {};
+  const key=['jobId','id','job_id'].find(k=>Object.hasOwn(properties,k));
+  if (!key) throw new Error('Formato de detalhes não reconhecido');
+  const result=await gupyToolRequest('tools/call',{name:tool.name,arguments:{[key]:properties[key].type==='string'?String(id):id}});
+  const item=result.content?.find(e=>e.type==='text');
+  const body=result.structuredContent ?? (item ? JSON.parse(item.text):null);
+  const queue=[body];
+  let count=0;
+  while(queue.length && count++<100) {
+    const candidate=queue.shift();
+    if (!candidate || typeof candidate!=='object') continue;
+    const candidateId=candidate.id ?? candidate.jobId ?? candidate.job_id;
+    if (String(candidateId)===String(id) && typeof candidate.description==='string' && candidate.description.trim()) {
+      return fullJobText(candidate);
+    }
+    queue.push(...Object.values(candidate).filter(v=>v && typeof v==='object'));
+  }
+  throw new Error('Descrição não encontrada');
+}
+async function jobDescription(request,db,userId,jobId) {
+  if (!jobId || jobId.length>120) return json({error:'Vaga inválida'},400);
+  const row=await db.prepare('SELECT record FROM workspaces WHERE user_id = ?').bind(userId).first();
+  const state=row ? JSON.parse(row.record):null;
+  const saved=state?.jobs?.find(j=>j.id===jobId);
+  const discovered=discoveryPayload(await listDiscovery(db,userId)).jobs.find(j=>j.id===jobId);
+  const job=discovered ?? saved;
+  if(!job) return json({error:'Vaga indisponível no Radar'},404);
+  const id=publicGupyId(job);
+  const fallback=fullJobText(job);
+  if (!Number.isSafeInteger(id) || id<=0) return json({description:fallback,verified:false,truncated:Boolean(job.descriptionTruncated)});
+  try {
+    const full=await gupyJobDetails(id);
+    if (!full || full.length < fallback.length && !job.descriptionTruncated) throw new Error('Retorno incompleto');
+    return json({description:full,verified:true,truncated:false});
+  } catch {
+    return json({description:fallback,verified:false,truncated:Boolean(job.descriptionTruncated)});
+  }
+}
+
 async function gupySearch(term, prefs) {
   const args = { term, limit: 40, sortBy: 'relevance', sortOrder: 'desc' };
   if (prefs.city) args.city = prefs.city;
@@ -378,7 +464,7 @@ function toOpportunity(job, prefs, roles, now) {
   if (!roles.some(role => role.words.length && role.words.every(word => words.has(word)) && (!role.level || role.level === level))) return null;
   if (prefs.models.length && prefs.models.length < Object.keys(modality).length && !prefs.models.includes(model)) return null;
   if (prefs.levels.length && !prefs.levels.includes(level)) return null;
-  const text = String(job.description ?? '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  const text = fullJobText(job);
   const searchable = ' ' + jobWords(title + ' ' + text) + ' ';
   const matches = prefs.skills.filter(skill => {
     const term = jobWords(skill);
@@ -392,7 +478,7 @@ function toOpportunity(job, prefs, roles, now) {
     source: 'Gupy', automatic: true, location: [job.city, job.state].filter(Boolean).join(', ').slice(0, 160),
     model, level, contract: contractLabels[job.type] ?? '',
     date: Date.parse(job.publishedDate) || now, deadline: Number.isFinite(deadline) ? deadline : null,
-    description: text.slice(0, 9000), descriptionTruncated: text.length > 9000,
+    description: text, descriptionTruncated: false,
     skills: matches, fit
   };
 }
@@ -407,7 +493,7 @@ function discoveryPayload(row) {
 
 async function refreshDiscovery(db, userId, prefs) {
   const now = Date.now();
-  const criteria = JSON.stringify({ ...prefs, catalog: true, version: 2 });
+  const criteria = JSON.stringify({ ...prefs, catalog: true, version: 3 });
   const lease = now + 75_000;
   const locked = await db.prepare(
     'INSERT INTO job_discovery (user_id, lock_until) VALUES (?, ?) ' +
@@ -483,7 +569,11 @@ async function handleDiscovery(request, db, pathname) {
 
   const userId = request.headers.get('oai-authenticated-user-id');
   if (!userId) return json({ error: 'Entre com sua conta para acessar o Radar.' }, 401);
-  if (request.method === 'GET') return json(discoveryPayload(await listDiscovery(db, userId)));
+  if (request.method === 'GET') {
+    const jobId=new URL(request.url).searchParams.get('job');
+    if (jobId) return jobDescription(request,db,userId,jobId);
+    return json(discoveryPayload(await listDiscovery(db, userId)));
+  }
   if (request.method !== 'POST') return json({ error: 'Método indisponível.' }, 405);
   if (request.headers.get('origin') !== new URL(request.url).origin) return json({ error: 'Origem inválida.' }, 403);
   const saved = await db.prepare('SELECT record FROM workspaces WHERE user_id = ?').bind(userId).first();
