@@ -73,7 +73,7 @@ let toastTimer;
 let dialogAction;
 let lastTrigger;
 let draggedCard;
-const filters = { query: '', source: '', level: '', model: '', minimum: '', publication: '', order: 'recent' };
+const filters = { query: '', source: '', company: '', level: '', model: '', minimum: '', publication: '', order: 'recent' };
 
 function persist({ announceErrors = true } = {}) {
   const payload = JSON.stringify(data);
@@ -264,6 +264,7 @@ function dashboard() {
 function explore() {
   const fields = [
     ['source', 'Fonte', [['', 'Todas as fontes'], ...automaticSources, 'LinkedIn', 'Outra']],
+    ['company','Empresa',[['','Todas as empresas'],...careerBoards(data.alerts).map(b=>[b.name,b.name])]],
     ['level', 'Senioridade', [['', 'Senioridade'], ...levels]],
     ['model', 'Modelo de trabalho', [['', 'Modelo de trabalho'], ...models]],
     ['minimum', 'Aderência mínima', [['', 'Aderência mínima'], ['60', '60% ou mais'], ['70', '70% ou mais'], ['80', '80% ou mais'], ['90', '90% ou mais']]],
@@ -290,7 +291,7 @@ function results() {
   const jobs = jobsByDate().filter(job => {
     const text = normalized([job.title, job.company, job.description, ...job.skills].join(' '));
     return terms.every(term => text.includes(term)) &&
-      (!filters.source || job.source === filters.source) &&
+      (!filters.source || job.source === filters.source) && (!filters.company || normalized(job.company).includes(normalized(filters.company)) || careerBoards(data.alerts).some(b=>b.name===filters.company && job.source==='Gupy' && linkIdentity(job.url)?.source==='Gupy' && job.url.startsWith('https://'+b.slug+'.gupy.io/'))) &&
       (!filters.level || job.level === filters.level) &&
       (!filters.model || job.model === filters.model) &&
       (!filters.minimum || scoreJob(job) >= Number(filters.minimum)) && publishedWithin(job,filters.publication);
@@ -709,7 +710,7 @@ async function refreshJobs({ announce = true, useDraft = false, fromProfile = fa
     const response = await fetch('./api/discovery', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roles, models, levels, city, sources, boards })
+      body: JSON.stringify({ roles, models, levels, city, sources, boards, boardsVersion:2 })
     });
     result = await response.json();
     if (!response.ok) throw new Error(result.error);
@@ -869,12 +870,15 @@ async function copyMarketPrompt() {
 }
 
 
-const automaticSources=['Gupy','Sólides','Encontre Jobs','Greenhouse','Lever','Ashby','SmartRecruiters'];
-const defaultCareerBoards=[{provider:'Ashby',slug:'nubank',name:'Nubank'},{provider:'Greenhouse',slug:'inter',name:'Inter'},{provider:'Greenhouse',slug:'hotmartcareersbr',name:'Hotmart'},{provider:'Lever',slug:'ciandt',name:'CI&T'},{provider:'Lever',slug:'despegar',name:'Despegar'},{provider:'SmartRecruiters',slug:'BoschGroup',name:'Bosch'}];
-const enabledSources=alerts=>Array.isArray(alerts?.sources)?alerts.sources:automaticSources;
-const careerBoards=alerts=>Array.isArray(alerts?.boards)?alerts.boards:defaultCareerBoards;
+const automaticSources=['Gupy','Sólides','Encontre Jobs','Greenhouse','Lever','Ashby','SmartRecruiters','Eightfold'];
+const defaultCareerBoards=[{provider:'Ashby',slug:'nubank',name:'Nubank'},{provider:'Greenhouse',slug:'inter',name:'Inter'},{provider:'Greenhouse',slug:'hotmartcareersbr',name:'Hotmart'},{provider:'Lever',slug:'ciandt',name:'CI&T'},{provider:'Lever',slug:'despegar',name:'Despegar'},{provider:'SmartRecruiters',slug:'BoschGroup',name:'Bosch'},...[{"provider":"Greenhouse","slug":"ifoodcarreiras","name":"iFood"},{"provider":"Greenhouse","slug":"c6bank","name":"C6 Bank"},{"provider":"Gupy","slug":"vemproitau","name":"Itaú Unibanco"},{"provider":"Gupy","slug":"fcamara","name":"FCamara"},{"provider":"Gupy","slug":"compass","name":"Compass UOL"},{"provider":"Eightfold","slug":"mercadolibre","name":"Mercado Livre"}]];
+const enabledSources=alerts=>Array.isArray(alerts?.sources)?[...new Set([...alerts.sources,...(alerts.boardsVersion===2?[]:['Eightfold'])])]:automaticSources;
+const careerBoards=alerts=>Array.isArray(alerts?.boards)?[...alerts.boards,...(alerts.boardsVersion===2?[]:defaultCareerBoards.slice(6).filter(b=>!alerts.boards.some(v=>v?.provider===b.provider&&v?.slug===b.slug)))]:defaultCareerBoards;
+function boardUrl(b){const slug=encodeURIComponent(b.slug);return b.provider==='Gupy'?'https://'+slug+'.gupy.io/':b.provider==='Eightfold'?'https://'+slug+'.eightfold.ai/careers':({'Greenhouse':'https://job-boards.greenhouse.io/','Lever':'https://jobs.lever.co/','Ashby':'https://jobs.ashbyhq.com/','SmartRecruiters':'https://jobs.smartrecruiters.com/'}[b.provider]??'https://')+slug;}
+function migrateCareerBoards(alerts){if(alerts.boardsVersion!==2){alerts.boards=careerBoards(alerts);alerts.sources=enabledSources(alerts);alerts.boardsVersion=2;}}
 function sourceStatus(source){
  const status=discovery.sources?.[source];
+ if(!status&&source==='Eightfold'&&enabledSources(data.alerts).includes(source))return 'Experimental · aguardando consulta';
  if(!status)return enabledSources(data.alerts).includes(source)?'Aguardando consulta':'Desativada';
  return status.failed ? (status.ok?'Consulta parcial · '+status.count+' resultados':'Fonte indisponível na última busca') : 'Consulta concluída · '+status.count+' resultados';
 }
@@ -882,21 +886,21 @@ function sourcePanel(){
  return `<section class="panel settings-panel"><h2>Fontes de oportunidades</h2><p class="hint">Escolha as fontes para a busca e os alertas. As páginas de carreira consultam apenas as empresas acompanhadas.</p>
  <div class="fields">${automaticSources.map(source=>`<div class="section-row"><div><strong>${escape(source)}</strong><p class="small muted">${escape(sourceStatus(source))}</p></div><button type="button" class="button secondary" data-action="toggle-source" data-id="${escape(source)}" aria-pressed="${enabledSources(data.alerts).includes(source)}">${enabledSources(data.alerts).includes(source)?'Desativar':'Ativar'}</button></div>`).join('')}</div>
  <hr class="rule"><div class="section-row"><h2>Empresas que acompanho</h2>${button('Adicionar empresa','add-board','secondary')}</div>
- <div class="fields">${careerBoards(data.alerts).map((b,i)=>`<div class="section-row"><div><strong>${escape(b.name)}</strong><p class="small muted">${escape(b.provider)} · ${escape(b.slug)}</p></div>${button('Remover','remove-board','secondary',String(i))}</div>`).join('')||'<p class="hint">Nenhuma empresa acompanhada.</p>'}</div>
+ <div class="fields">${careerBoards(data.alerts).map((b,i)=>`<div class="section-row"><div><strong>${escape(b.name)}</strong><p class="small muted">${escape(b.provider)}${b.provider==='Eightfold'?' · experimental':''} · <a href="${escape(boardUrl(b))}" target="_blank" rel="noopener noreferrer">Ver carreiras ↗</a></p></div>${button('Remover','remove-board','secondary',String(i))}</div>`).join('')||'<p class="hint">Nenhuma empresa acompanhada.</p>'}</div>
  <hr class="rule"><h3>Outras fontes</h3><p class="hint">LinkedIn: importação por link. Joonow: aguardando autorização para o armazenamento de vagas. Alertas de e-mail: conexão ainda não configurada.</p>
  </section>`;
 }
 function addCareerBoard(){
- openDialog('Acompanhar empresa', `<div class="fields">${input('Nome da empresa','name','',{required:true})}${input('Link da página de carreiras','url','',{required:true,type:'url',placeholder:'https://jobs.ashbyhq.com/empresa'})}<p class="hint">Use um endereço de Greenhouse, Lever, Ashby ou SmartRecruiters.</p></div>`,'Adicionar',fields=>{
+ openDialog('Acompanhar empresa', `<div class="fields">${input('Nome da empresa','name','',{required:true})}${input('Link da página de carreiras','url','',{required:true,type:'url',placeholder:'https://jobs.ashbyhq.com/empresa'})}<p class="hint">Use um endereço de Gupy, Greenhouse, Lever, Ashby, SmartRecruiters ou Eightfold.</p></div>`,'Adicionar',fields=>{
  let u;try{u=new URL(fields.url)}catch{return 'Informe uma URL válida.'}
  if(u.protocol!=='https:'||u.username||u.password||u.port)return 'Use um link HTTPS de uma página de carreira.';
  const hosts={'boards.greenhouse.io':'Greenhouse','job-boards.greenhouse.io':'Greenhouse','jobs.lever.co':'Lever','jobs.ashbyhq.com':'Ashby','jobs.smartrecruiters.com':'SmartRecruiters'};
- const provider=hosts[u.hostname],slug=u.pathname.split('/').filter(Boolean)[0];
+ const gupy=/^([a-z0-9-]+)\.gupy\.io$/i.exec(u.hostname),eightfold=/^([a-z0-9-]+)\.eightfold\.ai$/i.exec(u.hostname);const provider=hosts[u.hostname]??(gupy?'Gupy':eightfold?'Eightfold':null),slug=gupy?.[1]??eightfold?.[1]??u.pathname.split('/').filter(Boolean)[0];
  if(!provider||!/^[a-z0-9_.-]{1,80}$/i.test(slug??'')||slug==='.'||slug==='..')return 'A página de carreira não é de uma fonte suportada.';
  const boards=careerBoards(data.alerts);
- if(boards.length>=12)return 'Limite de 12 empresas por busca.';
+ if(boards.length>=24)return 'Limite de 24 empresas por busca.';
  if(boards.some(b=>b.provider===provider&&b.slug.toLowerCase()===slug.toLowerCase()))return 'Esta empresa já está sendo acompanhada.';
- data.alerts.boards=[...boards,{provider,slug,name:fields.name}];if(!enabledSources(data.alerts).includes(provider))data.alerts.sources=[...enabledSources(data.alerts),provider];commit('Empresa adicionada.');render();
+ migrateCareerBoards(data.alerts);data.alerts.boards=[...boards,{provider,slug,name:fields.name}];if(!enabledSources(data.alerts).includes(provider))data.alerts.sources=[...enabledSources(data.alerts),provider];commit('Empresa adicionada.');render();
  });
 }
 
@@ -1404,7 +1408,7 @@ function updateResults() {
 }
 
 const actions = {
-  'add-board': addCareerBoard, 'remove-board': id=>{data.alerts.boards=careerBoards(data.alerts).filter((_,i)=>i!==Number(id));commit('Empresa removida.');render();}, 'toggle-source': id=>{const current=enabledSources(data.alerts);const next=current.includes(id)?current.filter(x=>x!==id):[...current,id];if(!next.length){message('Mantenha pelo menos uma fonte ativa.');return;}data.alerts.sources=next;commit('Fontes atualizadas.');render();},
+  'add-board': addCareerBoard, 'remove-board': id=>{migrateCareerBoards(data.alerts);data.alerts.boards=careerBoards(data.alerts).filter((_,i)=>i!==Number(id));commit('Empresa removida.');render();}, 'toggle-source': id=>{migrateCareerBoards(data.alerts);const current=enabledSources(data.alerts);const next=current.includes(id)?current.filter(x=>x!==id):[...current,id];if(!next.length){message('Mantenha pelo menos uma fonte ativa.');return;}data.alerts.sources=next;commit('Fontes atualizadas.');render();},
   import: () => importJob(), 'save-job': saveJob, 'search-jobs': () => refreshJobs({ useDraft: true }),
   previous: () => pageBy(-1), next: () => pageBy(1),
   'profile-tab': id => {
