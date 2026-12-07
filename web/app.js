@@ -514,7 +514,9 @@ function resumeAssistant(job) {
         <label class="field" for="resume-answer">Resposta do ChatGPT
           <textarea id="resume-answer" maxlength="${resumeAnswerLimit}" rows="4" placeholder="Cole aqui a resposta completa" aria-describedby="resume-answer-error">${escape(resumeAnswerDrafts.get(job.id))}</textarea>
         </label>
-        <div class="action-row"><button type="submit" class="button secondary">Conferir resposta</button></div>
+        <p class="hint">Copie o bloco de código do ChatGPT ou importe o arquivo JSON diretamente.</p>
+        <div class="action-row"><button type="submit" class="button secondary">Conferir resposta</button><button type="button" class="button secondary" data-action="choose-resume-file">Importar arquivo JSON</button></div>
+        <input type="file" id="resume-json-file" accept=".json,.txt,application/json,text/plain" hidden>
         <p id="resume-answer-error" class="resume-import-error" role="alert"></p>
       </form>
     </div>
@@ -1278,6 +1280,7 @@ const actions = {
   'profile-save': () => saveProfile(), experience: editExperience, evidence: addEvidence,
   application: stage => applicationEditor('', stage || 'saved'), 'edit-application': applicationEditor,
   resume: prepareResume, 'generate-resume': generateResume, 'review-resume': editResume, 'export-resume': exportResume,
+  'choose-resume-file': () => content.querySelector('#resume-json-file')?.click(),
   'prepare-resume-prompt': prepareResumePrompt, 'copy-resume-prompt': copyResumePrompt, 'market-prompt': copyMarketPrompt,
   'save-resume-prompt': () => {
     data.resumePrompt = content.querySelector('#resume-instructions').value.trim();
@@ -1361,8 +1364,28 @@ content.addEventListener('input', event => {
   }
 });
 
-content.addEventListener('change', event => {
+content.addEventListener('change', async event => {
   const target = event.target;
+  if (target.id === 'resume-json-file') {
+    const file=target.files?.[0];
+    const form=target.closest('form');
+    const error=form.querySelector('#resume-answer-error');
+    if(!file) return;
+    try {
+      if(file.size>resumeAnswerLimit*4) throw Error('Arquivo muito grande. Importe somente a resposta JSON.');
+      const raw=await file.text();
+      if(!form.isConnected) return;
+      if(raw.length>resumeAnswerLimit) throw Error('Resposta muito longa.');
+      const field=form.querySelector('#resume-answer');
+      field.value=raw;
+      resumeAnswerDrafts.set(form.closest('[data-job-id]').dataset.jobId,raw);
+      error.textContent='';
+      field.removeAttribute('aria-invalid');
+      importResumeAnswer(form);
+    } catch(err) { if(form.isConnected) error.textContent=err.message || 'Não foi possível ler o arquivo.'; }
+    finally { target.value=''; }
+    return;
+  }
   if (target.matches('select[data-filter]')) {
     filters[target.name] = target.value;
     searchPage = 1;
