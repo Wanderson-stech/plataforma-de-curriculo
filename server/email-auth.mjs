@@ -26,6 +26,7 @@ function emailForm(note = '', status = 200) {
   return html('Entrar no Radar', `<form method="post" action="/entrar" class="fields">
     <label class="field">E-mail <input type="email" name="email" autocomplete="email" maxlength="254" required></label>
     <div class="action-row"><button class="button primary" type="submit">Enviar link de acesso</button></div>
+    <a class="button secondary" href="/entrar/google">Entrar com Google</a>
     ${note ? '<p role="status">' + note + '</p>' : ''}
   </form>`, status);
 }
@@ -52,6 +53,17 @@ export function createEmailAuth({ database, env, send, now = Date.now }) {
         Number(expires) <= Math.floor(now() / 1000)) return null;
     const expected = sign(settings.secret, 'session:' + expires + ':' + settings.email);
     return timingSafeEqual(Buffer.from(signature), Buffer.from(expected)) ? ownerIdentity : null;
+  }
+
+  function startSession(verifiedEmail) {
+    const settings = config();
+    if (!settings || verifiedEmail !== settings.email) return new Response(null, { status: 403 });
+    const expires = Math.floor(now() / 1000) + sessionSeconds;
+    const signature = sign(settings.secret, 'session:' + expires + ':' + settings.email);
+    return new Response(null, { status: 303, headers: {
+      location: '/', 'cache-control': 'no-store',
+      'set-cookie': `${cookieName}=${expires}.${signature}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${sessionSeconds}`
+    } });
   }
 
   async function fetch(request) {
@@ -102,12 +114,7 @@ export function createEmailAuth({ database, env, send, now = Date.now }) {
       const result = await database.prepare('UPDATE login_link SET expires = 0 WHERE owner = ? AND digest = ? AND expires > ?')
         .bind(ownerIdentity, digest(settings.secret, token), current).run();
       if (!result.meta.changes) return emailForm('Link expirado ou já utilizado. Solicite um novo.', 400);
-      const expires = Math.floor(current / 1000) + sessionSeconds;
-      const signature = sign(settings.secret, 'session:' + expires + ':' + settings.email);
-      return new Response(null, { status: 303, headers: {
-        location: '/', 'cache-control': 'no-store',
-        'set-cookie': `${cookieName}=${expires}.${signature}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${sessionSeconds}`
-      } });
+      return startSession(settings.email);
     }
     if (url.pathname === '/sair') {
       return new Response(null, { status: 303, headers: {
@@ -117,5 +124,5 @@ export function createEmailAuth({ database, env, send, now = Date.now }) {
     }
     return new Response(null, { status: 404 });
   }
-  return { fetch, identity };
+  return { fetch, identity, startSession };
 }

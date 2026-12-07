@@ -4,6 +4,7 @@ import { createVercelBlobStore } from '../server/vercel-blob-store.mjs';
 import { createVercelApp } from '../server/vercel-app.mjs';
 import { createEmailAuth, loginSchema } from '../server/email-auth.mjs';
 import { sendLoginEmail } from '../server/email-delivery.mjs';
+import { createGoogleAuth } from '../server/google-auth.mjs';
 import { createBackupImport } from '../server/backup-import.mjs';
 
 const env = process.env;
@@ -12,6 +13,7 @@ const auth = createEmailAuth({
   database: createSnapshotDatabase(createVercelBlobStore('radar/login.sqlite'), loginSchema),
   send: sendLoginEmail, env
 });
+const google = createGoogleAuth({ env, startSession: auth.startSession });
 const radar = createVercelApp({
   worker, database: createSnapshotDatabase(ownerStore),
   identity: auth.identity, env
@@ -29,6 +31,7 @@ export default {
       request = new Request(url, request);
     }
     try {
+      if (url.pathname === '/entrar/google' || url.pathname === '/entrar/google/callback') return await google(request);
       if (authPaths.has(url.pathname)) return await auth.fetch(request);
       if (url.pathname === '/importar') return await importBackup(request);
       if (appPaths.has(url.pathname)) return await radar(request);
