@@ -280,8 +280,8 @@ function searchPrefs(state, filters = state?.alerts) {
   }));
   return {
     roles, skills, scores,
-    sources: Array.isArray(filters.sources)?filters.sources.filter(x=>['Gupy',...extraSources].includes(x)):['Gupy',...extraSources],
-    boards: configuredBoards(filters.boards??state?.alerts?.boards),
+    sources: Array.isArray(filters.sources)?[...new Set([...filters.sources.filter(x=>['Gupy',...extraSources].includes(x)),...(filters.boardsVersion===2||state?.alerts?.boardsVersion===2?[]:['Eightfold'])])]:['Gupy',...extraSources],
+    boards: configuredBoards(filters.boards??state?.alerts?.boards,filters.boardsVersion??state?.alerts?.boardsVersion),
     models: preferenceList(filters.models, 3).filter(model => Object.hasOwn(modality, model)),
     levels: preferenceList(filters.levels, 4),
     city: searchCity(filters.city),
@@ -598,12 +598,18 @@ const defaultBoards=[
  {provider:'Greenhouse',slug:'hotmartcareersbr',name:'Hotmart'},
  {provider:'Lever',slug:'ciandt',name:'CI&T'},
  {provider:'Lever',slug:'despegar',name:'Despegar'},
- {provider:'SmartRecruiters',slug:'BoschGroup',name:'Bosch'}
+ {provider:'SmartRecruiters',slug:'BoschGroup',name:'Bosch'},
+ {"provider":"Greenhouse","slug":"ifoodcarreiras","name":"iFood"},
+ {"provider":"Greenhouse","slug":"c6bank","name":"C6 Bank"},
+ {"provider":"Gupy","slug":"vemproitau","name":"Itaú Unibanco"},
+ {"provider":"Gupy","slug":"fcamara","name":"FCamara"},
+ {"provider":"Gupy","slug":"compass","name":"Compass UOL"},
+ {"provider":"Eightfold","slug":"mercadolibre","name":"Mercado Livre"}
 ];
-const extraSources=['Sólides','Encontre Jobs','Greenhouse','Lever','Ashby','SmartRecruiters'];
-function configuredBoards(value){
- const boards=Array.isArray(value)?value:defaultBoards;
- return boards.filter(b=>b&&['Greenhouse','Lever','Ashby','SmartRecruiters'].includes(b.provider)&&typeof b.slug==='string'&&/^[a-z0-9_.-]{1,80}$/i.test(b.slug)&&b.slug!=='.'&&b.slug!=='..'&&typeof b.name==='string').slice(0,12).map(b=>({provider:b.provider,slug:b.slug,name:b.name.slice(0,100)}));
+const extraSources=['Sólides','Encontre Jobs','Greenhouse','Lever','Ashby','SmartRecruiters','Eightfold'];
+function configuredBoards(value,version){
+ const boards=Array.isArray(value)?[...value,...(version===2?[]:defaultBoards.slice(6).filter(b=>!value.some(v=>v?.provider===b.provider&&v?.slug===b.slug)))]:defaultBoards;
+ return boards.filter(b=>b&&['Greenhouse','Lever','Ashby','SmartRecruiters','Gupy','Eightfold'].includes(b.provider)&&typeof b.slug==='string'&&/^[a-z0-9_.-]{1,80}$/i.test(b.slug)&&b.slug!=='.'&&b.slug!=='..'&&typeof b.name==='string').slice(0,24).map(b=>({provider:b.provider,slug:b.slug,name:b.name.slice(0,100)}));
 }
 function publicLink(raw){try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port?u.href:'';}catch{return '';}}
 function asText(value){return typeof value==='string'?value.trim():'';}
@@ -695,7 +701,43 @@ async function solidesSearch(terms,prefs,roles){
  }
  return out;
 }
+async function gupyCareerBoard(board,prefs,roles){
+ // The official candidate MCP can search the company name; keep only jobs
+ // actually published on this company's verified career-page host.
+ const entries=await gupySearch(board.name,prefs);
+ return entries.filter(j=>{
+  try{return new URL(j.jobUrl).hostname===board.slug.toLowerCase()+'.gupy.io';}catch{return false;}
+ }).map(j=>toOpportunity(j,prefs,roles,Date.now())).filter(Boolean);
+}
+async function eightfoldCareerBoard(board,prefs,roles){
+ // Public applicant-facing listing, not the private recruiter API.
+ // No credentials or attempts to bypass access restrictions.
+ const host=board.slug+'.eightfold.ai';
+ const domain=board.slug==='mercadolibre'?'mercadolibre.com':host;
+ const terms=[...new Set(roles.map(r=>r.term))].slice(0,3);
+ const pages=await Promise.allSettled(terms.map(term=>publicJson('https://'+host+'/api/apply/v2/jobs?domain='+encodeURIComponent(domain)+'&query='+encodeURIComponent(term)+'&start=0&num=20')));
+ const accepted=pages.filter(p=>p.status==='fulfilled'&&Array.isArray(p.value?.positions??p.value?.data?.positions));
+ if(!accepted.length)throw Error('Eightfold: consulta pública indisponível ou formato desconhecido');
+ const seen=new Set(),records=[];
+ for(const p of accepted) for(const j of p.value.positions??p.value.data.positions){
+  const id=String(j.id??'');if(!/^\d{1,24}$/.test(id)||seen.has(id))continue;
+  const title=j.name??j.posting_name??j.title;if(!roleMatches(title,roles))continue;
+  seen.add(id);
+  const loc=[...(j.locations??j.standardizedLocations??[]),j.primaryLocation??j.primary_location].filter(Boolean).map(l=>typeof l==='string'?l:l.name??[l.city,l.state,l.country].filter(Boolean).join(', ')).filter(Boolean).join(' / ');
+  const posted=j.postedTs??j.posted_ts??j.datePosted;const publishedAt=typeof posted==='number'&&posted<1e12?posted*1000:posted;
+  const url='https://'+host+'/careers/job/'+id;
+  records.push({id,title,company:board.name,location:loc,model:j.workLocationOption??j.work_location_option??j.locationFlexibility,contract:j.employmentType??j.employment_type,description:pageText(j.jobDescription??j.job_description),url,publishedAt});
+ }
+ const jobs=await Promise.all(records.slice(0,12).map(async j=>{
+  if(!j.description)try{const record=await fetchPublicJob({id:Number(j.id),source:'Eightfold',url:j.url});if(record?.description)j={...j,description:record.description,publishedAt:j.publishedAt??record.publishedDate};}catch{}
+  return makeExtra(j,'Eightfold',prefs,roles);
+ }));
+ return jobs.filter(Boolean);
+}
+
 async function careerBoard(board,prefs,roles){
+ if(board.provider==='Gupy')return gupyCareerBoard(board,prefs,roles);
+ if(board.provider==='Eightfold')return eightfoldCareerBoard(board,prefs,roles);
  const {provider,slug,name}=board,token=encodeURIComponent(slug);
  let records=[];
  if(provider==='Greenhouse'){
@@ -734,7 +776,7 @@ function dedupJobs(jobs){
 
 async function refreshDiscovery(db, userId, prefs) {
   const now = Date.now();
-  const criteria = JSON.stringify({ ...prefs, catalog: true, version: 5 });
+  const criteria = JSON.stringify({ ...prefs, catalog: true, version: 6 });
   const lease = now + 75_000;
   const locked = await db.prepare(
     'INSERT INTO job_discovery (user_id, lock_until) VALUES (?, ?) ' +
