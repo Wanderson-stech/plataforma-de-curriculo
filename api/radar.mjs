@@ -1,19 +1,22 @@
-import worker from '../dist/server/index.js';
+import worker, { validWorkspace } from '../dist/server/index.js';
 import { createSnapshotDatabase } from '../server/snapshot-db.mjs';
 import { createVercelBlobStore } from '../server/vercel-blob-store.mjs';
 import { createVercelApp } from '../server/vercel-app.mjs';
 import { createEmailAuth, loginSchema } from '../server/email-auth.mjs';
 import { sendLoginEmail } from '../server/email-delivery.mjs';
+import { createBackupImport } from '../server/backup-import.mjs';
 
 const env = process.env;
+const ownerStore = createVercelBlobStore();
 const auth = createEmailAuth({
   database: createSnapshotDatabase(createVercelBlobStore('radar/login.sqlite'), loginSchema),
   send: sendLoginEmail, env
 });
 const radar = createVercelApp({
-  worker, database: createSnapshotDatabase(createVercelBlobStore()),
+  worker, database: createSnapshotDatabase(ownerStore),
   identity: auth.identity, env
 });
+const importBackup = createBackupImport({ identity: auth.identity, store: ownerStore, origin: env.RADAR_ORIGIN, validateWorkspace: validWorkspace });
 const authPaths = new Set(['/entrar', '/acesso', '/sair']);
 const appPaths = new Set(['/api/workspace', '/api/resume', '/api/discovery', '/api/discovery/scheduled']);
 
@@ -27,6 +30,7 @@ export default {
     }
     try {
       if (authPaths.has(url.pathname)) return await auth.fetch(request);
+      if (url.pathname === '/importar') return await importBackup(request);
       if (appPaths.has(url.pathname)) return await radar(request);
       return new Response(null, { status: 404 });
     } catch {

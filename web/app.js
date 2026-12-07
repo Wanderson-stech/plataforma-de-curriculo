@@ -743,6 +743,8 @@ function settings() {
     <section class="panel settings-panel">
       <h2>Dados da sua conta</h2><p class="hint">Suas vagas, candidaturas e perfil são salvos no Radar e ficam disponíveis quando você entra com a mesma conta.</p>
       <div class="action-row">${button('Baixar meus dados', 'export-data', 'secondary')}${button('Sincronizar agora', 'sync-data', 'secondary')}</div><hr class="rule">
+      <div class="action-row"><a class="button secondary" href="/importar">Importar backup</a><form method="post" action="/sair"><button type="submit" class="button secondary">Sair da conta</button></form></div>
+      <hr class="rule">
       <h2>Fontes e notificações</h2><p class="hint">Configure a busca automática da Gupy e suas preferências em Meus alertas.</p>
       <a href="#alertas" class="link-button">Abrir Meus alertas ›</a>
     </section>`;

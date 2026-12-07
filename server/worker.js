@@ -8,7 +8,7 @@ function json(payload, status = 200) {
   });
 }
 
-function validWorkspace(value) {
+export function validWorkspace(value) {
   if (!value || typeof value !== 'object') return false;
   const { jobs, applications, profile, resumes, alerts } = value;
   return Array.isArray(jobs) &&
