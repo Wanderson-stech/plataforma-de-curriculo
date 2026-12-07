@@ -331,7 +331,7 @@ function publicGupyId(job) {
   const match=/\/jobs\/(\d+)(?:\/|$)/.exec(new URL(safe).pathname);
   return match ? Number(match[1]) : null;
 }
-async function gupyJobDetails(id) {
+async function gupyJobRecord(id) {
   const list=await gupyToolRequest('tools/list',{});
   const tool=list.tools?.find(t=>t.name==='get_job_by_id');
   const properties=tool?.inputSchema?.properties ?? {};
@@ -347,12 +347,82 @@ async function gupyJobDetails(id) {
     if (!candidate || typeof candidate!=='object') continue;
     const candidateId=candidate.id ?? candidate.jobId ?? candidate.job_id;
     if (String(candidateId)===String(id) && typeof candidate.description==='string' && candidate.description.trim()) {
-      return fullJobText(candidate);
+      return candidate;
     }
     queue.push(...Object.values(candidate).filter(v=>v && typeof v==='object'));
   }
   throw new Error('Descrição não encontrada');
 }
+async function gupyJobDetails(id) { return fullJobText(await gupyJobRecord(id)); }
+
+function importTarget(raw) {
+  let url;
+  try {url=new URL(raw);} catch {return null;}
+  if(url.protocol!=='https:'||url.username||url.password||url.port) return null;
+  const host=url.hostname.toLowerCase();
+  const isLinkedin=host==='linkedin.com'||host.endsWith('.linkedin.com');
+  const isGupy=host==='gupy.io'||host.endsWith('.gupy.io')||host==='gupy.com.br'||host.endsWith('.gupy.com.br');
+  if(!isLinkedin&&!isGupy)return null;
+  const match=isLinkedin ? /^\/jobs\/view\/(?:[^/]*-)?(\d+)\/?$/.exec(url.pathname) : /^\/jobs\/(\d+)\/?$/.exec(url.pathname);
+  if(!match||!Number.isSafeInteger(Number(match[1]))||Number(match[1])<=0)return null;
+  const id=Number(match[1]);
+  return {id,source:isLinkedin?'LinkedIn':'Gupy',url:isLinkedin?'https://www.linkedin.com/jobs/view/'+id+'/':'https://'+host+'/jobs/'+id};
+}
+function decodeEntities(value) {
+  return String(value??'').replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi,(whole,key)=>{
+    if(key[0]==='#'){const n=key[1].toLowerCase()==='x'?parseInt(key.slice(2),16):parseInt(key.slice(1),10);return n>0&&n<=0x10ffff&&!(n>=0xd800&&n<=0xdfff)?String.fromCodePoint(n):whole;}
+    return {amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '}[key.toLowerCase()]??whole;
+  });
+}
+function pageText(value) {return decodeEntities(jobText(value)).trim();}
+function parseJobPage(html,target) {
+  const records=[];
+  for(const match of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)){
+    try {const queue=[JSON.parse(match[1].trim())];let count=0;
+      while(queue.length&&count++<200){const v=queue.shift();if(!v||typeof v!=='object')continue;if([v['@type']].flat().includes('JobPosting'))records.push(v);queue.push(...Object.values(v).filter(x=>x&&typeof x==='object'));}
+    }catch{}
+  }
+  // Only accept structured data for this listing, or a sole JobPosting on its canonical page.
+  const exact=records.filter(v=>[v.url,v.identifier?.value,v['@id']].some(x=>typeof x==='string'&&new RegExp('(?:^|[^0-9])'+target.id+'(?:$|[^0-9])').test(x)));
+  const record=exact[0]??(records.length===1?records[0]:null);
+  if(!record)return null;
+  const loc=[record.jobLocation].flat().filter(Boolean).map(v=>v.address).filter(Boolean).map(v=>[v.addressLocality,v.addressRegion,v.addressCountry?.name??v.addressCountry].filter(x=>typeof x==='string').join(', ')).filter(Boolean).join(' / ');
+  const description=fullJobText({description:record.description,responsibilities:record.responsibilities,qualifications:record.qualifications,benefits:record.jobBenefits});
+  return {title:pageText(record.title),company:pageText(record.hiringOrganization?.name),description:decodeEntities(description),location:loc,model:String(record.jobLocationType??'').toUpperCase()==='TELECOMMUTE'?'Remoto':'',level:jobLevel(record.title??''),contract:[record.employmentType].flat().filter(x=>typeof x==='string').map(x=>({FULL_TIME:'Tempo integral',PART_TIME:'Meio período',CONTRACTOR:'Contrato',TEMPORARY:'Temporário',INTERN:'Estágio'}[x]??x)).join(', '),publishedDate:record.datePosted,deadlineDate:record.validThrough,skills:typeof record.skills==='string'?record.skills.split(/[,;\n]+/).map(pageText).filter(Boolean):Array.isArray(record.skills)?record.skills.filter(x=>typeof x==='string').map(pageText):[]};
+}
+async function fetchPublicJob(target) {
+  // Only fixed HTTPS job-page URLs on the supported domains; never follow redirects
+  // to login, private addresses or arbitrary third-party hosts.
+  const response=await fetch(target.url,{redirect:'manual',signal:AbortSignal.timeout(10000),headers:{Accept:'text/html,application/xhtml+xml','Accept-Language':'pt-BR,pt;q=0.9,en;q=0.5'}});
+  if(!response.ok) throw Error('A página pública não está disponível.');
+  const max=2_000_000;
+  if(Number(response.headers.get('content-length'))>max)throw Error('Página muito grande.');
+  const reader=response.body?.getReader();
+  if(!reader)throw Error('Página indisponível.');
+  const decoder=new TextDecoder();let html='',bytes=0;
+  try{while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>max)throw Error('Página muito grande.');html+=decoder.decode(value,{stream:true});}html+=decoder.decode();}
+  finally{await reader.cancel().catch(()=>{});}
+  return parseJobPage(html,target);
+}
+async function lookupImportedJob(raw) {
+  const target=importTarget(raw);
+  if(!target)return json({error:'Cole um link direto de vaga do LinkedIn ou da Gupy (HTTPS).'},400);
+  let record=null;
+  if(target.source==='Gupy'){
+    try {
+      const j=await gupyJobRecord(target.id);
+      record={title:j.name??j.title,company:j.isConfidentialCareerPage?'Empresa confidencial':j.careerPageName??j.companyName??j.company?.name,description:fullJobText(j),location:[j.city,j.state].filter(Boolean).join(', '),model:modalityLabels[j.workplaceType]??'',level:jobLevel(j.name??j.title??'',j.type),contract:contractLabels[j.type]??'',publishedDate:j.publishedDate,deadlineDate:j.applicationDeadline,skills:[]};
+    }catch{}
+  }
+  if(!record?.title||!record?.company||!record?.description){
+    try{const page=await fetchPublicJob(target);if(page)record={...record,...Object.fromEntries(Object.entries(page).filter(([,v])=>v&&(!Array.isArray(v)||v.length)))};}catch{}
+  }
+  if(!record?.title&&!record?.description)return json({source:target.source,url:target.url,available:false,error:'A fonte não disponibilizou os dados públicos desta vaga. Abra o anúncio e cole a descrição ou preencha somente os dados faltantes.'},200);
+  const date=typeof record.publishedDate==='string'?Date.parse(record.publishedDate):NaN;
+  const deadline=typeof record.deadlineDate==='string'?Date.parse(record.deadlineDate):NaN;
+  return json({available:true,job:{id:target.source.toLowerCase()+'-'+target.id,url:target.url,source:target.source,title:pageText(record.title),company:pageText(record.company),description:record.description??'',location:pageText(record.location),model:record.model??'',level:record.level??'',contract:pageText(record.contract),skills:record.skills??[],publishedAt:Number.isFinite(date)&&date<=Date.now()?date:null,publicationPrecision:typeof record.publishedDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(record.publishedDate)?'day':'time',deadline:Number.isFinite(deadline)?deadline:null}});
+}
+
 async function jobDescription(request,db,userId,jobId) {
   if (!jobId || jobId.length>120) return json({error:'Vaga inválida'},400);
   const row=await db.prepare('SELECT record FROM workspaces WHERE user_id = ?').bind(userId).first();
@@ -588,6 +658,7 @@ async function handleDiscovery(request, db, pathname) {
       return json({ error: 'Filtros de busca inválidos.' }, 400);
     }
   }
+  if (filters?.action === 'import-link') return lookupImportedJob(filters.url);
   const prefs = searchPrefs(state, filters);
   if (!prefs) return json({ error: 'Adicione ao menos um cargo de interesse em Meus alertas.' }, 422);
   const update = await refreshDiscovery(db, userId, prefs);
