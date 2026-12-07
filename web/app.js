@@ -73,6 +73,8 @@ let writeConflict = false;
 let route = 'visao-geral';
 let profileTab = 'experiences';
 let alertDraft;
+let alertPreferenceSaving=false;
+let alertPreferenceError=false;
 let searchPage = 1;
 let toastTimer;
 let dialogAction;
@@ -800,7 +802,8 @@ function alerts() {
   return page('Meus alertas', 'Defina o que procurar e quando receber novas oportunidades.') + `
     <div class="two-col alerts-grid">
       <section class="panel alert-form">
-        <div class="section-row"><h2>Busca principal</h2><button type="button" class="tag${draft.active ? '' : ' inactive'}" data-action="alert-active" aria-pressed="${draft.active}">${draft.active ? 'Alertas automáticos ativos' : 'Alertas automáticos pausados'}</button></div>
+        <div class="section-row"><h2>Busca principal</h2><button type="button" class="tag${draft.active ? '' : ' inactive'}" data-action="alert-active" aria-pressed="${draft.active}" ${alertPreferenceSaving ? 'disabled aria-busy="true"' : ''}>${draft.active ? 'Alertas automáticos ativos' : 'Alertas automáticos pausados'}</button></div>
+        <p class="small ${alertPreferenceError?'warning':'muted'}" id="alert-toggle-status" role="status">${alertPreferenceSaving?'Salvando status dos alertas…':alertPreferenceError?'Não foi possível salvar. Tente novamente em Salvar preferências.':'Ativação e notificações são salvas automaticamente.'}</p>
         <div class="alert-group"><p class="hint">Cargos de interesse</p><div class="tags">
           ${draft.roles.map(role => `<button type="button" class="tag" data-action="remove-role" data-id="${escape(role)}" aria-label="Remover ${escape(role)}">${escape(role)}<span aria-hidden="true">×</span></button>`).join('')}
           <button class="tag add-tag" type="button" data-action="add-role">+ Cargo</button>
@@ -819,7 +822,7 @@ function alerts() {
       <aside class="panel sources"><h2>Fontes de vagas</h2>
         <section class="source"><h3>Busca multifonte</h3><p class="small muted">${escape(discoveryStatus())}</p>${enabledSources(data.alerts).map(source=>`<p class="small"><strong>${escape(source)}</strong> · ${escape(sourceStatus(source))}</p>`).join('')}<a href="#configuracoes" class="link-button">Gerenciar fontes e empresas ›</a></section>
         <div class="channels"><h2>Notificações</h2>
-          <label><input type="checkbox" id="alert-in-app" ${draft.inApp ? 'checked' : ''}>Dentro do Radar</label>
+          <label><input type="checkbox" id="alert-in-app" ${draft.inApp ? 'checked' : ''} ${alertPreferenceSaving?'disabled':''}>Dentro do Radar</label>
         </div>
         <p class="small muted">A aderência mínima vale para vagas avaliadas. Vagas sem diagnóstico também chegam aos alertas, identificadas sem pontuação, para não perder oportunidades.</p>
       </aside>
@@ -1413,9 +1416,38 @@ function setAlertRole() {
   });
 }
 
+async function saveAlertSwitch(field,value){
+  if(alertPreferenceSaving)return;
+  if(!['active','inApp'].includes(field))return;
+  // Persist the switch independently; do not discard other unsaved draft fields.
+  if(field==='active'&&value&&!data.alerts.roles.length&&!rolesFromProfile(data.profile).length){
+    if(!alertDraft.roles.length){message('Adicione ao menos um cargo de interesse para ativar os alertas.');return;}
+    data.alerts.roles=[...alertDraft.roles];
+  }
+  data.alerts[field]=value;
+  alertDraft[field]=value;
+  alertPreferenceSaving=true;
+  alertPreferenceError=false;
+  if(route==='alertas')render();
+  let saved=false;
+  try{saved=await persist();}
+  finally{
+    alertPreferenceSaving=false;
+    alertPreferenceError=!saved;
+    if(route==='alertas'&&!dialog.open){
+      render();
+      content.querySelector(field==='active'?'[data-action="alert-active"]':'#alert-in-app')?.focus();
+    }
+  }
+  if(saved){
+    message(field==='active'?(value?'Alertas ativados e salvos.':'Alertas pausados e salvos.'):(value?'Notificações ativadas e salvas.':'Notificações desativadas e salvas.'));
+    if(field==='active'&&value)void checkLiveFeed();
+  }
+}
+
 function alterAlerts(action, target) {
   const id = target.dataset.id;
-  if (action === 'alert-active') alertDraft.active = !alertDraft.active;
+  if (action === 'alert-active') {void saveAlertSwitch('active',!data.alerts.active);return;}
   if (action === 'remove-role') alertDraft.roles = alertDraft.roles.filter(role => role !== id);
   if (action === 'alert-toggle') {
     const group = target.dataset.group;
@@ -1457,7 +1489,7 @@ const actions = {
   'remove-role': (_, target) => alterAlerts('remove-role', target),
   'add-role': setAlertRole,
   'save-alerts': async () => {
-    if (alertDraft.active && !alertDraft.roles.length) {
+    if (alertDraft.active && !alertDraft.roles.length && !rolesFromProfile(data.profile).length) {
       message('Adicione ao menos um cargo de interesse para ativar a busca.');
       return;
     }
@@ -1465,6 +1497,8 @@ const actions = {
     render();
     content.querySelector('[data-action="save-alerts"]')?.focus();
     if (!await persist()) return;
+    alertPreferenceError=false;
+    if(route==='alertas')render();
     if (automaticSearchEnabled()) await refreshJobs();
     else message('Preferências salvas.');
   },
@@ -1557,7 +1591,7 @@ content.addEventListener('change', async event => {
     searchPage = 1;
     updateResults();
   }
-  if (target.id === 'alert-in-app') alertDraft.inApp = target.checked;
+  if (target.id === 'alert-in-app') void saveAlertSwitch('inApp',target.checked);
 });
 
 content.addEventListener('dragstart', event => {
