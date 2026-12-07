@@ -1,4 +1,5 @@
 /dist/
+/public/
 /.radar-local/
 node_modules/
 .env*

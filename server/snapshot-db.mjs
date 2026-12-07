@@ -32,14 +32,14 @@ export async function importOwnerSnapshot(store, ownerId, { workspace, discovery
   }
 }
 
-export function createSnapshotDatabase(store) {
+export function createSnapshotDatabase(store, initialSchema = schema) {
   async function query(mode, sql, parameters) {
     for (let attempt = 0; attempt < (mode === 'run' ? 5 : 1); attempt++) {
       const snapshot = await store.read();
       const db = new DatabaseSync(':memory:');
       try {
         if (snapshot) db.deserialize(snapshot.bytes);
-        else db.exec(schema);
+        else db.exec(initialSchema);
 
         const statement = db.prepare(sql);
         if (mode === 'first') return statement.get(...parameters);

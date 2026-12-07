@@ -4,10 +4,11 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.13.0"
+    "node": "24.x"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:vercel": "npm run build && node scripts/static-vercel.mjs",
     "start": "node server/local.mjs"
   },
   "dependencies": {

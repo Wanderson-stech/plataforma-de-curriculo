@@ -1331,6 +1331,10 @@ async function initialize() {
   syncStatus.textContent = 'Carregando…';
   try {
     const response = await fetch('./api/workspace', { cache: 'no-store' });
+    if (response.status === 401) {
+      location.assign('/entrar');
+      return;
+    }
     if (!response.ok) throw new Error('O Radar não conseguiu carregar seus dados.');
     const saved = await response.json();
     revision = saved.revision;
