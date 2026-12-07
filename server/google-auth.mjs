@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { authPage } from './email-auth.mjs';
 
 const cookie = '__Host-radar_oauth';
 const cookieFlags = 'Path=/; HttpOnly; Secure; SameSite=Lax';
@@ -7,15 +8,15 @@ const valid = /^[A-Za-z0-9_-]{43}$/;
 
 export function createGoogleAuth({ env, startSession, network = fetch }) {
   function fail(message, status) {
-    return new Response(message, { status, headers: {
-      'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store',
+    return authPage('Acesso com Google', `<p class="auth-note" role="status">${message}</p>
+      <div class="auth-options"><a class="button primary" href="/entrar">Voltar para o login</a></div>`, status, {
       'referrer-policy': 'no-referrer', 'set-cookie': cookie + '=; Max-Age=0; ' + cookieFlags
-    } });
+    });
   }
   return async function handle(request) {
     const url = new URL(request.url);
     if (request.method !== 'GET' || url.origin !== env.RADAR_ORIGIN) return fail('Origem inválida.', 403);
-    if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return fail('O login com Google aguarda a configuração do Google OAuth.', 503);
+    if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return fail('O acesso com Google está em configuração.', 503);
     const callback = env.RADAR_ORIGIN + '/entrar/google/callback';
     if (url.pathname === '/entrar/google') {
       const state = token(), verifier = token();

@@ -390,3 +390,27 @@ dialog .dialog-error { color: #922f26; font-size: 13px; }
   .kanban, .fields.two { grid-template-columns: minmax(0, 1fr); }
   .kanban-column { min-height: 185px; }
 }
+
+.auth-shell {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100svh;
+  padding: 24px;
+  background: radial-gradient(ellipse at 50% 0%, #e4eee7, transparent 65%), var(--background);
+}
+.auth-card {
+  width: min(100%, 440px);
+  padding: clamp(24px, 7vw, 36px);
+  border-radius: 14px;
+  box-shadow: 0 12px 40px #18332412;
+}
+.auth-brand { display: flex; align-items: center; gap: 8px; color: var(--brand); font-size: 22px; font-weight: 700; margin-bottom: 24px; }
+.auth-card h1 { font-size: clamp(23px, 5vw, 30px); }
+.auth-options { display: grid; gap: 14px; margin-top: 24px; }
+.auth-card .button { min-height: 44px; }
+.auth-card input[type="email"] { min-height: 44px; font-size: 16px; }
+.auth-divider { display: flex; align-items: center; gap: 10px; color: var(--muted); text-align: center; font-size: 13px; }
+.auth-divider::before, .auth-divider::after { content: ''; height: 1px; flex: 1; background: var(--border); }
+.auth-note { margin-top: 10px; color: var(--muted); }
+.auth-options > .auth-note { margin-top: 0; }

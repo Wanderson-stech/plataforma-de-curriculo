@@ -9,29 +9,36 @@ const cookieName = '__Host-radar_session';
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const generic = 'Se este é o e-mail cadastrado, você receberá um link para entrar.';
 
-function html(text, body, status = 200, extraHeaders = {}) {
+export function authPage(text, body, status = 200, extraHeaders = {}) {
   return new Response(`<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
   <title>${text} · Radar</title><link rel="stylesheet" href="/styles.css">
-  <main class="content"><div class="panel settings-panel"><h1>${text}</h1>${body}</div></main></html>`, {
+  <body><main class="auth-shell"><section class="panel auth-card">
+    <div class="auth-brand"><img src="/assets/radar.svg" alt="" width="28" height="28"><span>radar.</span></div>
+    <h1>${text}</h1>${body}
+  </section></main></body></html>`, {
     status,
     headers: {
       'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'strict-origin',
-      'content-security-policy': "default-src 'none'; style-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'",
+      'content-security-policy': "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'",
       ...extraHeaders
     }
   });
 }
 
-function emailForm(note = '', status = 200) {
-  return html('Entrar no Radar', `<form method="post" action="/entrar" class="fields">
+function emailForm(note = '', status = 200, googleReady = true) {
+  return authPage('Entrar no Radar', `<div class="auth-options">
+    ${googleReady ? '<a class="button primary" href="/entrar/google">Entrar com Google</a>' :
+      '<button class="button primary" type="button" disabled>Entrar com Google</button><p class="auth-note">O acesso com Google está em configuração.</p>'}
+    <div class="auth-divider"><span>ou receba um link por e-mail</span></div>
+    <form method="post" action="/entrar" class="fields">
     <label class="field">E-mail <input type="email" name="email" autocomplete="email" maxlength="254" required></label>
-    <div class="action-row"><button class="button primary" type="submit">Enviar link de acesso</button></div>
-    <a class="button secondary" href="/entrar/google">Entrar com Google</a>
-    ${note ? '<p role="status">' + note + '</p>' : ''}
-  </form>`, status);
+    <button class="button secondary" type="submit">Enviar link de acesso</button>
+    ${note ? '<p class="auth-note" role="status">' + note + '</p>' : ''}
+  </form></div>`, status);
 }
 
 export function createEmailAuth({ database, env, send, now = Date.now }) {
+  const showForm = (note, status) => emailForm(note, status, Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET));
   const config = () => {
     const email = env.RADAR_OWNER_EMAIL?.trim().toLowerCase();
     const secret = env.RADAR_SESSION_SECRET;
@@ -70,13 +77,13 @@ export function createEmailAuth({ database, env, send, now = Date.now }) {
     const url = new URL(request.url);
     const settings = config();
     if (!settings || url.origin !== settings.origin) {
-      return html('Acesso em configuração', '<p>O acesso por e-mail ainda está sendo preparado.</p>', 503);
+      return authPage('Acesso em configuração', '<p>O acesso por e-mail ainda está sendo preparado.</p>', 503);
     }
-    if (request.method === 'GET' && url.pathname === '/entrar') return emailForm();
+    if (request.method === 'GET' && url.pathname === '/entrar') return showForm();
     if (request.method === 'GET' && url.pathname === '/acesso') {
       const token = url.searchParams.get('t');
-      if (!tokenPattern.test(token ?? '')) return emailForm('Link inválido. Solicite um novo.', 400);
-      return html('Confirmar acesso', `<form method="post" action="/acesso">
+      if (!tokenPattern.test(token ?? '')) return showForm('Link inválido. Solicite um novo.', 400);
+      return authPage('Confirmar acesso', `<form method="post" action="/acesso">
         <input type="hidden" name="token" value="${token}">
         <div class="action-row"><button class="button primary" type="submit">Abrir meu Radar</button></div>
       </form>`);
@@ -91,8 +98,8 @@ export function createEmailAuth({ database, env, send, now = Date.now }) {
     const fields = new URLSearchParams(raw);
     const current = now();
     if (url.pathname === '/entrar') {
-      if (fields.get('email')?.trim().toLowerCase() !== settings.email) return emailForm(generic);
-      if (!send.isConfigured(env)) return emailForm('O envio de e-mail ainda está em configuração.', 503);
+      if (fields.get('email')?.trim().toLowerCase() !== settings.email) return showForm(generic);
+      if (!send.isConfigured(env)) return showForm('O envio de e-mail ainda está em configuração.', 503);
       const token = randomBytes(32).toString('base64url');
       const hash = digest(settings.secret, token);
       const result = await database.prepare(`INSERT INTO login_link (owner, digest, expires, requested) VALUES (?, ?, ?, ?)
@@ -103,17 +110,17 @@ export function createEmailAuth({ database, env, send, now = Date.now }) {
         try {
           await send(settings.email, settings.origin + '/acesso?t=' + token, env);
         } catch {
-          return emailForm('Não foi possível enviar o link agora. Tente novamente em alguns minutos.', 503);
+          return showForm('Não foi possível enviar o link agora. Tente novamente em alguns minutos.', 503);
         }
       }
-      return emailForm(generic);
+      return showForm(generic);
     }
     if (url.pathname === '/acesso') {
       const token = fields.get('token');
-      if (!tokenPattern.test(token ?? '')) return emailForm('Link inválido. Solicite um novo.', 400);
+      if (!tokenPattern.test(token ?? '')) return showForm('Link inválido. Solicite um novo.', 400);
       const result = await database.prepare('UPDATE login_link SET expires = 0 WHERE owner = ? AND digest = ? AND expires > ?')
         .bind(ownerIdentity, digest(settings.secret, token), current).run();
-      if (!result.meta.changes) return emailForm('Link expirado ou já utilizado. Solicite um novo.', 400);
+      if (!result.meta.changes) return showForm('Link expirado ou já utilizado. Solicite um novo.', 400);
       return startSession(settings.email);
     }
     if (url.pathname === '/sair') {
