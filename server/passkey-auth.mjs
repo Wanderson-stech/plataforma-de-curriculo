@@ -11,7 +11,11 @@ export const passkeySchema = 'CREATE TABLE passkeys (owner TEXT PRIMARY KEY, cre
 const owner = 'radar-owner';
 
 export function createPasskeyAuth({ env, database, startSession }) {
-  const json = (value, status = 200, headers = {}) => Response.json(value, {status,headers:{'cache-control':'no-store',...headers}});
+  const json = (value, status = 200, initialHeaders = {}) => {
+    const headers = new Headers(initialHeaders);
+    headers.set('cache-control', 'no-store');
+    return Response.json(value, { status, headers });
+  };
   const cookie = (name, value, age = 300) => '__Host-radar-' + name + '=' + value + '; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=' + age;
   const readCookie = (request, name) => request.headers.get('cookie')?.split(';').map(s=>s.trim())
     .find(s=>s.startsWith('__Host-radar-' + name + '='))?.split('=')[1];
