@@ -618,7 +618,8 @@ function makeExtra(raw,source,prefs,roles){
  if(prefs.levels.length&&!prefs.levels.includes(level))return null;
  if(prefs.city&&model!=='Remoto'&&!normalize(location).includes(normalize(prefs.city)))return null;
  const publishedAt=dateValue(raw.publishedAt),description=asText(raw.description);
- const id=source.toLowerCase().replace(/[^a-z]/g,'')+'-'+encodeURIComponent(String(raw.id??url)).slice(0,180);
+ const identity=String(raw.id??url)+'|'+company;let hash=2166136261;for(let i=0;i<identity.length;i++)hash=Math.imul(hash^identity.charCodeAt(i),16777619);
+ const id=source.toLowerCase().replace(/[^a-z]/g,'')+'-'+(hash>>>0).toString(36)+'-'+String(raw.id??'').replace(/[^a-z0-9_-]/gi,'').slice(0,60);
  const searchable=' '+jobWords(title+' '+description)+' ';
  return {id,title,company,url,source,location,model,level,contract:asText(raw.contract),description,descriptionVerified:!!description,descriptionTruncated:false,automatic:true,date:publishedAt??0,publishedAt,publicationPrecision:typeof raw.publishedAt==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(raw.publishedAt)?'day':'time',deadline:null,skills:prefs.skills.filter(skill=>searchable.includes(' '+jobWords(skill)+' ')),fit:prefs.scores?.[id]??null};
 }
@@ -633,20 +634,21 @@ function nestedJobRows(value){
  const rows=[],queue=[value];let count=0;
  while(queue.length&&count++<2500){
   const v=queue.shift();if(!v||typeof v!=='object')continue;
-  if(!Array.isArray(v)&&(v.title||v.name||v.cargo||v.titulo||v.jobTitle||v.job_title||v.nome||v.nomeVaga)&&(v.url||v.link||v.jobUrl||v.job_url||v.applyUrl||v.apply_url||v.linkVaga||v.link_vaga||v.applicationUrl||v.application_url)){rows.push(v);continue;}
+  if(!Array.isArray(v)&&(v.title||v.name||v.cargo||v.titulo||v.jobTitle||v.job_title||v.nome||v.nomeVaga||v.nome_vaga)&&(v.url||v.link||v.jobUrl||v.job_url||v.applyUrl||v.apply_url||v.linkVaga||v.link_vaga||v.applicationUrl||v.application_url)){rows.push(v);continue;}
   queue.push(...Object.values(v).filter(x=>x&&typeof x==='object'));
  }
  return rows;
 }
 function genericRecord(j){
- const company=j.company??j.empresa??j.companyName??j.company_name??j.nomeEmpresa??j.employer??j.hiringOrganization;
+ const company=j.company??j.empresa??j.companyName??j.company_name??j.nomeEmpresa??j.nome_empresa??j.employer??j.hiringOrganization;
  const loc=j.location??j.localizacao??j.local??j.city??j.cidade;
- return {id:j.id??j.jobId??j.vagaId??j.job_id,title:j.title??j.jobTitle??j.job_title??j.cargo??j.titulo??j.name??j.nome??j.nomeVaga,company:typeof company==='string'?company:company?.name??company?.nome,location:typeof loc==='string'?[loc,j.state??j.estado??j.uf].filter(Boolean).join(', '):[loc?.city??loc?.cidade,loc?.state??loc?.region??loc?.uf,loc?.country].filter(Boolean).join(', '),model:j.workModel??j.workplaceType??j.modalidade??j.model??j.modelo,contract:j.employmentType??j.contract??j.contrato,description:fullJobText({description:j.description??j.descricao??j.jobDescription??j.descricaoVaga,responsibilities:j.responsibilities??j.responsabilidades,requirements:j.requirements??j.requisitos,benefits:j.benefits??j.beneficios}),publishedAt:j.publishedAt??j.publishedDate??j.postedAt??j.datePosted??j.dataPublicacao??j.data_publicacao??j.publicationDate??j.data,url:j.url??j.link??j.jobUrl??j.job_url??j.applyUrl??j.apply_url??j.linkVaga??j.link_vaga??j.applicationUrl??j.application_url};
+ return {id:j.id??j.jobId??j.vagaId??j.job_id,title:j.title??j.jobTitle??j.job_title??j.cargo??j.titulo??j.name??j.nome??j.nomeVaga??j.nome_vaga,company:typeof company==='string'?company:company?.name??company?.nome,location:typeof loc==='string'?[loc,j.state??j.estado??j.uf].filter(Boolean).join(', '):[loc?.city??loc?.cidade,loc?.state??loc?.region??loc?.uf,loc?.country].filter(Boolean).join(', '),model:j.workModel??j.workplaceType??j.modalidade??j.model??j.modelo,contract:j.employmentType??j.contract??j.contrato,description:fullJobText({description:j.description??j.descricao??j.jobDescription??j.descricaoVaga??j.descricao_vaga,responsibilities:j.responsibilities??j.responsabilidades,requirements:j.requirements??j.requisitos,benefits:j.benefits??j.beneficios}),publishedAt:j.publishedAt??j.publishedDate??j.postedAt??j.datePosted??j.dataPublicacao??j.data_publicacao??j.publicationDate,url:j.url??j.link??j.jobUrl??j.job_url??j.applyUrl??j.apply_url??j.linkVaga??j.link_vaga??j.applicationUrl??j.application_url};
 }
 async function encontreSearch(term,prefs,roles){
  const params=new URLSearchParams({cargo:term});if(prefs.city)params.set('cidade',prefs.city);
  const result=await publicJson('https://encontrejobs.com.br/api/vagas?'+params);
  const rows=nestedJobRows(result);
+ if(!rows.length && !Array.isArray(result) && !['jobs','vagas','data','results','resultados','items'].some(k=>Array.isArray(result?.[k]))) throw Error('Formato Encontre Jobs não reconhecido');
  return rows.map(genericRecord).map(j=>makeExtra(j,'Encontre Jobs',prefs,roles)).filter(Boolean);
 }
 // Public MCP server: negotiate a session and inspect the tool schema before sending search arguments.
@@ -678,7 +680,7 @@ async function solidesSearch(terms,prefs,roles){
  const key=Object.keys(properties).find(k=>/^(query|q|term|search|searchterm|search_term|keyword|keywords|title|jobtitle|job_title|cargo|palavra_chave|position|titulo|text|searchtext)$/i.test(k));
  if(!key)throw Error('Parâmetro de cargo não identificado');
  const out=[];
- for(const term of terms.slice(0,3)){
+ for(const term of terms.slice(0,2)){
   const args={[key]:properties[key].type==='array'?[term]:term};
   for(const [k,v] of Object.entries(properties)){
    if(/^(limit|pagesize|page_size|per_page|size)$/i.test(k)&&v.type==='integer')args[k]=Math.min(25,v.maximum??25);
