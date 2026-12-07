@@ -246,7 +246,7 @@ function dashboard() {
     ['Entrevistas', active.filter(item => item.stage === 'interview').length, 'Agendadas ou em avaliação']
   ];
   return page('Sua busca de carreira', 'Acompanhe as oportunidades encontradas e suas próximas ações.') + `
-    <section class="panel career-assistant"><div><h2>Vagas para meu perfil</h2><p class="hint">Busca na Gupy com os cargos do seu objetivo profissional e ordenação por aderência estimada.</p></div>${button('Buscar vagas compatíveis','search-profile-jobs')}</section>
+    <section class="panel career-assistant"><div><h2>Vagas para meu perfil</h2><p class="hint">Busca nas fontes selecionadas com os cargos do seu objetivo profissional e ordenação por aderência estimada.</p></div>${button('Buscar vagas compatíveis','search-profile-jobs')}</section>
     <section class="metrics" aria-label="Indicadores da busca de carreira">
       ${metrics.map(([label, value, description]) => `<div class="panel metric"><p class="metric-label">${label}</p><strong class="metric-value">${value}</strong><p class="small muted">${description}</p></div>`).join('')}
     </section>
@@ -263,7 +263,7 @@ function dashboard() {
 
 function explore() {
   const fields = [
-    ['source', 'Fonte', [['', 'Todas as fontes'], 'Gupy', 'LinkedIn', 'Outra']],
+    ['source', 'Fonte', [['', 'Todas as fontes'], ...automaticSources, 'LinkedIn', 'Outra']],
     ['level', 'Senioridade', [['', 'Senioridade'], ...levels]],
     ['model', 'Modelo de trabalho', [['', 'Modelo de trabalho'], ...models]],
     ['minimum', 'Aderência mínima', [['', 'Aderência mínima'], ['60', '60% ou mais'], ['70', '70% ou mais'], ['80', '80% ou mais'], ['90', '90% ou mais']]],
@@ -302,7 +302,7 @@ function results() {
   const start = (searchPage - 1) * pageSize;
   const sortLabel = { recent: 'Ordenado por data', fit: 'Ordenado por aderência', title: 'Ordenado por cargo' };
   return `<div class="section-row results-head"><h2 aria-live="polite" tabindex="-1">${jobs.length} ${jobs.length === 1 ? 'oportunidade encontrada' : 'oportunidades encontradas'}</h2><p class="small muted">${escape(publicationPeriods.find(([value])=>value===filters.publication)?.[1]??'Qualquer data')} · ${sortLabel[filters.order]}</p></div>
-    ${!jobs.length && filters.publication ? `<div class="panel empty"><p>Nenhuma vaga publicada neste período com os filtros atuais.</p><p class="hint">Amplie o período ou atualize a busca na Gupy.</p>${button('Buscar na Gupy agora','search-jobs','secondary')}</div>` : jobTable(jobs.slice(start, start + pageSize))}
+    ${!jobs.length && filters.publication ? `<div class="panel empty"><p>Nenhuma vaga publicada neste período com os filtros atuais.</p><p class="hint">Amplie o período ou atualize a busca nas fontes.</p>${button('Buscar em todas as fontes','search-jobs','secondary')}</div>` : jobTable(jobs.slice(start, start + pageSize))}
     ${totalPages > 1 ? `<div class="pagination" aria-label="Paginação de oportunidades">
       <button type="button" class="button secondary" data-action="previous" ${searchPage === 1 ? 'disabled' : ''}>Anterior</button>
       <span class="small muted">${searchPage} de ${totalPages}</span>
@@ -323,7 +323,7 @@ function detail(job) {
   return page(job.title, roleMeta) + `<div class="two-col detail-grid">
     <article class="panel description">
       <h2>Sobre a oportunidade</h2>
-      ${job.automatic ? '<p class="small muted">Encontrada automaticamente na Gupy. Confira a publicação original para complementar informações ausentes.</p>' : ''}
+      ${job.automatic ? '<p class="small muted">Encontrada automaticamente em uma fonte de vagas. Confira a publicação original para complementar informações ausentes.</p>' : ''}
       <p class="job-description-text">${escape(job.description || 'Descrição ainda não cadastrada.')}</p>
       ${job.descriptionTruncated ? '<p class="hint">A descrição disponível excede o limite de armazenamento. Complemente com o anúncio original em Currículos.</p>' : ''}
       ${job.duties?.length ? '<section><h3>Responsabilidades</h3>' + list(job.duties) + '</section>' : ''}
@@ -661,14 +661,14 @@ function automaticSearchEnabled() {
 }
 
 function discoveryStatus() {
-  if (!discovery.checkedAt) return 'Escolha um cargo e clique em Buscar na Gupy agora.';
+  if (!discovery.checkedAt) return 'Escolha um cargo e clique em Buscar em todas as fontes.';
   const checked = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).format(discovery.checkedAt);
-  return 'Última busca na Gupy em ' + checked;
+  return 'Última busca em ' + checked;
 }
 
 function searchButton(kind = 'primary') {
   return `<button type="button" class="button ${kind}" data-action="search-jobs" ${searching ? 'disabled' : ''}>
-    ${searching ? 'Buscando…' : 'Buscar na Gupy agora'}
+    ${searching ? 'Buscando…' : 'Buscar em todas as fontes'}
   </button>`;
 }
 
@@ -698,23 +698,24 @@ async function refreshJobs({ announce = true, useDraft = false, fromProfile = fa
   const updateButtons = () => {
     for (const element of content.querySelectorAll('[data-action="search-jobs"]')) {
       element.disabled = searching;
-      element.textContent = searching ? 'Buscando…' : 'Buscar na Gupy agora';
+      element.textContent = searching ? 'Buscando…' : 'Buscar em todas as fontes';
     }
   };
   updateButtons();
   let result;
   try {
     const { roles, models, levels, city } = criteria;
+    const sources=enabledSources(criteria),boards=careerBoards(criteria);
     const response = await fetch('./api/discovery', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roles, models, levels, city })
+      body: JSON.stringify({ roles, models, levels, city, sources, boards })
     });
     result = await response.json();
     if (!response.ok) throw new Error(result.error);
     discovery = result;
   } catch (error) {
-    if (announce) message(error.message || 'A Gupy está indisponível. Tente novamente em instantes.');
+    if (announce) message(error.message || 'A busca está indisponível. Tente novamente em instantes.');
     return;
   } finally {
     searching = false;
@@ -731,8 +732,9 @@ async function refreshJobs({ announce = true, useDraft = false, fromProfile = fa
     content.querySelector(selector)?.focus();
   }
   const total = result.jobs.length;
-  if (!total) message('Nenhuma vaga foi encontrada na Gupy com estes filtros.');
-  else message(total === 1 ? '1 vaga encontrada na Gupy.' : total + ' vagas encontradas na Gupy.');
+  if(Object.values(result.sources??{}).some(s=>s.failed)){message(total+' vagas encontradas · algumas fontes não responderam. Veja Meus alertas.');return;}
+  if (!total) message('Nenhuma vaga foi encontrada nas fontes consultadas com estes filtros.');
+  else message(total === 1 ? '1 vaga encontrada.' : total + ' vagas encontradas.');
 }
 
 function alerts() {
@@ -759,10 +761,7 @@ function alerts() {
         <hr class="rule"><div class="action-row">${button('Salvar preferências', 'save-alerts')}${searchButton('secondary')}</div>
       </section>
       <aside class="panel sources"><h2>Fontes de vagas</h2>
-        <section class="source"><h3>Gupy</h3>
-          <p class="small muted">Busca oficial de vagas públicas conforme suas preferências.</p>
-          <p class="small positive">${escape(discoveryStatus())}</p>
-        </section>
+        <section class="source"><h3>Busca multifonte</h3><p class="small muted">${escape(discoveryStatus())}</p>${enabledSources(data.alerts).map(source=>`<p class="small"><strong>${escape(source)}</strong> · ${escape(sourceStatus(source))}</p>`).join('')}<a href="#configuracoes" class="link-button">Gerenciar fontes e empresas ›</a></section>
         <div class="channels"><h2>Notificações</h2>
           <label><input type="checkbox" id="alert-in-app" ${draft.inApp ? 'checked' : ''}>Dentro do Radar</label>
         </div>
@@ -771,7 +770,7 @@ function alerts() {
     </div>
     <section class="panel discovery-results" aria-labelledby="gupy-results">
       <header class="section-row discovery-head">
-        <div><h2 id="gupy-results" tabindex="-1">Vagas encontradas na Gupy</h2>
+        <div><h2 id="gupy-results" tabindex="-1">Vagas encontradas nas fontes</h2>
           ${discovery.checkedAt ? `<p class="hint">${discovery.jobs.length} ${discovery.jobs.length === 1 ? 'resultado' : 'resultados'} da última busca</p>` : ''}
         </div>
         ${discovery.jobs.length ? '<a class="button secondary" href="#vagas">Explorar vagas</a>' : ''}
@@ -869,6 +868,38 @@ async function copyMarketPrompt() {
   catch {field.focus();field.select();message('Copie o texto selecionado.');}
 }
 
+
+const automaticSources=['Gupy','Sólides','Encontre Jobs','Greenhouse','Lever','Ashby','SmartRecruiters'];
+const defaultCareerBoards=[{provider:'Ashby',slug:'nubank',name:'Nubank'},{provider:'Greenhouse',slug:'inter',name:'Inter'},{provider:'Greenhouse',slug:'hotmartcareersbr',name:'Hotmart'},{provider:'Lever',slug:'ciandt',name:'CI&T'},{provider:'Lever',slug:'despegar',name:'Despegar'},{provider:'SmartRecruiters',slug:'BoschGroup',name:'Bosch'}];
+const enabledSources=alerts=>Array.isArray(alerts?.sources)?alerts.sources:automaticSources;
+const careerBoards=alerts=>Array.isArray(alerts?.boards)?alerts.boards:defaultCareerBoards;
+function sourceStatus(source){
+ const status=discovery.sources?.[source];
+ if(!status)return enabledSources(data.alerts).includes(source)?'Aguardando consulta':'Desativada';
+ return status.failed ? (status.ok?'Consulta parcial · '+status.count+' resultados':'Fonte indisponível na última busca') : 'Consulta concluída · '+status.count+' resultados';
+}
+function sourcePanel(){
+ return `<section class="panel settings-panel"><h2>Fontes de oportunidades</h2><p class="hint">Escolha as fontes para a busca e os alertas. As páginas de carreira consultam apenas as empresas acompanhadas.</p>
+ <div class="fields">${automaticSources.map(source=>`<div class="section-row"><div><strong>${escape(source)}</strong><p class="small muted">${escape(sourceStatus(source))}</p></div><button type="button" class="button secondary" data-action="toggle-source" data-id="${escape(source)}" aria-pressed="${enabledSources(data.alerts).includes(source)}">${enabledSources(data.alerts).includes(source)?'Desativar':'Ativar'}</button></div>`).join('')}</div>
+ <hr class="rule"><div class="section-row"><h2>Empresas que acompanho</h2>${button('Adicionar empresa','add-board','secondary')}</div>
+ <div class="fields">${careerBoards(data.alerts).map((b,i)=>`<div class="section-row"><div><strong>${escape(b.name)}</strong><p class="small muted">${escape(b.provider)} · ${escape(b.slug)}</p></div>${button('Remover','remove-board','secondary',String(i))}</div>`).join('')||'<p class="hint">Nenhuma empresa acompanhada.</p>'}</div>
+ <hr class="rule"><h3>Outras fontes</h3><p class="hint">LinkedIn: importação por link. Joonow: aguardando autorização para o armazenamento de vagas. Alertas de e-mail: conexão ainda não configurada.</p>
+ </section>`;
+}
+function addCareerBoard(){
+ openDialog('Acompanhar empresa', `<div class="fields">${input('Nome da empresa','name','',{required:true})}${input('Link da página de carreiras','url','',{required:true,type:'url',placeholder:'https://jobs.ashbyhq.com/empresa'})}<p class="hint">Use um endereço de Greenhouse, Lever, Ashby ou SmartRecruiters.</p></div>`,'Adicionar',fields=>{
+ let u;try{u=new URL(fields.url)}catch{return 'Informe uma URL válida.'}
+ if(u.protocol!=='https:'||u.username||u.password||u.port)return 'Use um link HTTPS de uma página de carreira.';
+ const hosts={'boards.greenhouse.io':'Greenhouse','job-boards.greenhouse.io':'Greenhouse','jobs.lever.co':'Lever','jobs.ashbyhq.com':'Ashby','jobs.smartrecruiters.com':'SmartRecruiters'};
+ const provider=hosts[u.hostname],slug=u.pathname.split('/').filter(Boolean)[0];
+ if(!provider||!/^[a-z0-9_.-]{1,80}$/i.test(slug??'')||slug==='.'||slug==='..')return 'A página de carreira não é de uma fonte suportada.';
+ const boards=careerBoards(data.alerts);
+ if(boards.length>=12)return 'Limite de 12 empresas por busca.';
+ if(boards.some(b=>b.provider===provider&&b.slug.toLowerCase()===slug.toLowerCase()))return 'Esta empresa já está sendo acompanhada.';
+ data.alerts.boards=[...boards,{provider,slug,name:fields.name}];if(!enabledSources(data.alerts).includes(provider))data.alerts.sources=[...enabledSources(data.alerts),provider];commit('Empresa adicionada.');render();
+ });
+}
+
 function settings() {
   return page('Configurações', 'Gerencie os dados do seu espaço pessoal no Radar.') + `
     <section class="panel settings-panel">
@@ -876,13 +907,14 @@ function settings() {
       <div class="action-row">${button('Baixar meus dados', 'export-data', 'secondary')}${button('Sincronizar agora', 'sync-data', 'secondary')}</div><hr class="rule">
       <div class="action-row"><a class="button secondary" href="/importar">Importar backup</a><form method="post" action="/sair"><button type="submit" class="button secondary">Sair da conta</button></form></div>
       <hr class="rule">
-      <h2>Fontes e notificações</h2><p class="hint">Configure a busca automática da Gupy e suas preferências em Meus alertas.</p>
+      <h2>Fontes e notificações</h2><p class="hint">Configure a busca automática e suas preferências em Meus alertas.</p>
       <a href="#alertas" class="link-button">Abrir Meus alertas ›</a>
-    </section>`;
+    </section>${sourcePanel()}`;
 }
 
 function render(changeRoute = false) {
-  const [requested, id] = location.hash.slice(1).split('/');
+  const [requested, rawId] = location.hash.slice(1).split('/');
+  let id=rawId;try{if(rawId)id=decodeURIComponent(rawId);}catch{}
   const next = Object.hasOwn(sections, requested) ? requested : 'visao-geral';
   if (next === 'alertas' && (route !== 'alertas' || !alertDraft)) alertDraft = structuredClone(data.alerts);
   route = next;
@@ -1372,6 +1404,7 @@ function updateResults() {
 }
 
 const actions = {
+  'add-board': addCareerBoard, 'remove-board': id=>{data.alerts.boards=careerBoards(data.alerts).filter((_,i)=>i!==Number(id));commit('Empresa removida.');render();}, 'toggle-source': id=>{const current=enabledSources(data.alerts);const next=current.includes(id)?current.filter(x=>x!==id):[...current,id];if(!next.length){message('Mantenha pelo menos uma fonte ativa.');return;}data.alerts.sources=next;commit('Fontes atualizadas.');render();},
   import: () => importJob(), 'save-job': saveJob, 'search-jobs': () => refreshJobs({ useDraft: true }),
   previous: () => pageBy(-1), next: () => pageBy(1),
   'profile-tab': id => {
