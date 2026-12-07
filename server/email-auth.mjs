@@ -27,8 +27,9 @@ export function authPage(text, body, status = 200, extraHeaders = {}) {
 
 function emailForm(note = '', status = 200, googleReady = true) {
   return authPage('Entrar no Radar', `<div class="auth-options">
-    ${googleReady ? '<a class="button primary" href="/entrar/google">Entrar com Google</a>' :
-      '<button class="button primary" type="button" disabled>Entrar com Google</button><p class="auth-note">O acesso com Google está em configuração.</p>'}
+    <a class="button primary" href="/entrar/chave">Entrar com chave de acesso</a>
+    ${googleReady ? '<a class="button secondary" href="/entrar/google">Entrar com Google</a>' :
+      '<button class="button secondary" type="button" disabled>Entrar com Google</button><p class="auth-note">O acesso com Google está em configuração.</p>'}
     <div class="auth-divider"><span>ou receba um link por e-mail</span></div>
     <form method="post" action="/entrar" class="fields">
     <label class="field">E-mail <input type="email" name="email" autocomplete="email" maxlength="254" required></label>

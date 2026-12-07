@@ -14,6 +14,8 @@
     {"source": "/api/resume", "destination": "/api/radar?__route=/api/resume"},
     {"source": "/entrar/google/callback", "destination": "/api/radar?__route=/entrar/google/callback"},
     {"source": "/entrar/google", "destination": "/api/radar?__route=/entrar/google"},
+    {"source": "/entrar/chave/:path*", "destination": "/api/radar?__route=/entrar/chave/:path*"},
+    {"source": "/entrar/chave", "destination": "/api/radar?__route=/entrar/chave"},
     {"source": "/entrar", "destination": "/api/radar?__route=/entrar"},
     {"source": "/acesso", "destination": "/api/radar?__route=/acesso"},
     {"source": "/importar", "destination": "/api/radar?__route=/importar"},
