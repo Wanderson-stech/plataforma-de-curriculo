@@ -132,6 +132,28 @@ tbody tr:hover { background: #f7faf7; }
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea { display: block; min-width: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); font-size: 13px; line-height: 1.35; }
 input::placeholder, textarea::placeholder { color: var(--muted); }
 select { width: 100%; min-height: 36px; padding-right: 22px; }
+/* Keep filter chevrons inset consistently across browsers. */
+.filter-grid select[data-filter] {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  padding-right: 40px;
+  background-image: linear-gradient(45deg, transparent 42%, var(--ink) 42%, var(--ink) 58%, transparent 58%),
+                    linear-gradient(135deg, transparent 42%, var(--ink) 42%, var(--ink) 58%, transparent 58%);
+  background-position: right 22px center, right 16px center;
+  background-size: 7px 7px, 7px 7px;
+  background-repeat: no-repeat;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+@media (forced-colors: active) {
+  .filter-grid select[data-filter] {
+    appearance: auto;
+    background-image: none;
+    padding-right: 12px;
+  }
+}
+
 input[type="checkbox"], input[type="radio"] { accent-color: var(--brand); }
 textarea { min-height: 94px; resize: vertical; }
 .results-head { margin: 26px 0 19px; }
