@@ -11,7 +11,7 @@ export function initialData() {
   return {
     jobs: [], applications: [], resumeId: null, resumes: {},
     profile: {
-      name: '', role: '', location: '', email: '', portfolio: '',
+      name: '', role: '', location: '', email: '', phone: '', portfolio: '',
       summary: '', goal: '', projects: '', certifications: '', languages: '',
       documents: '', formation: '', skills: '', experiences: []
     },
