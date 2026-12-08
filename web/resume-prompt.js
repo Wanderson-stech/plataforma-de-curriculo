@@ -41,6 +41,7 @@ export function buildResumePrompt(profile, job, skills, instructions, fullDescri
     '1. Identifique requisitos, responsabilidades, competências, sinônimos e senioridade. Separe obrigatório, desejável e não especificado; não suponha critérios eliminatórios. Identifique cada requisito com um trecho literal da vaga.',
     '2. Cruze cada requisito com evidências reais do perfil. Use atendido, parcial, nao_demonstrado ou nao_atendido (somente se houver prova de não atendimento). Associe cada evidência ao texto exato do perfil. Não confunda ausência de informação com ausência de experiência.',
     '3. Adapte resumo, competências e atividades por experiência. Para cada atividade reescrita, use verbo de ação, iniciativa, contexto e resultado comprovado quando disponível. Priorize experiências relevantes; não invente dados, senioridade, liderança, métricas, ferramentas ou resultados. Preserve cargos, empresas e datas. Não repita palavras-chave artificialmente. Não misture experiências de períodos diferentes.',
+    'As competências nunca devem aparecer como lista avulsa nem como apêndice do resumo. Incorpore cada competência em uma atividade ou resultado da própria experiência, descrevendo a ação e o contexto comprovados. O array competencias é apenas metadado de análise; inclua nele somente termos sustentados pelas atividades adaptadas. Não associe uma ferramenta a uma ação sem evidência dessa relação.',
     '4. Faça auditoria crítica de palavras-chave, lacunas, legibilidade e consistência, sob a ótica do recrutador e do gestor. O Radar calcula uma estimativa própria, não um score oficial ATS. Não prometa aprovação.',
     'Retorne apenas um objeto JSON válido dentro de um único bloco de código JSON, sem texto antes ou depois, para usar o botão Copiar código. Formato obrigatório (IDs e competências exatamente como no perfil; cite o texto literal da fonte, não apenas o índice):',
     JSON.stringify({vaga_id:job.id,resumo:"até 1400 caracteres",experiencias:["ID da experiência"],competencias:["termo exato do perfil"],adaptacoes:[{experiencia_id:"ID selecionado",atividades:[{texto:"atividade reescrita",fontes:["texto literal da fonte"]}]}],diagnostico:[{requisito:"nome",trecho_vaga:"trecho literal",prioridade:"obrigatorio | desejavel | nao_especificado",status:"atendido | parcial | nao_demonstrado | nao_atendido",evidencias:[{experiencia_id:"ID",fonte:"texto literal da fonte"}],observacao:"justificativa"}],auditoria:["ponto de atenção ou recomendação"]},null,2),
@@ -102,7 +103,7 @@ export function parseResumeAnswer(answer, jobId, profile, skills, job, fullDescr
   const skillNames = new Set(skills);
   if (selected.some(id => !experiences.has(id)) || response.competencias.some(skill => !skillNames.has(skill)))
     fail('Experiências ou competências não constam no perfil.');
-  const result = { summary: response.resumo.trim(), selected, skills: [...new Set(response.competencias)], source: 'chatgpt' };
+  const result = { summary: contextualSummary(response.resumo,skills), selected, skills: [...new Set(response.competencias)], source: 'chatgpt' };
   // Legacy replies can still be imported, without claiming ATS analysis.
   if (response.adaptacoes === undefined && response.diagnostico === undefined && response.auditoria === undefined) return result;
   if (!Array.isArray(response.adaptacoes) || response.adaptacoes.length > selected.length ||
@@ -138,6 +139,7 @@ export function parseResumeAnswer(answer, jobId, profile, skills, job, fullDescr
         warnings.push('Atividade não importada (fonte não localizada no perfil atual): '+b.texto.trim());
         return null;
       }
+      if(!supportedActivity(b.texto,skills)){warnings.push('Item sem descrição de atividade omitido: '+b.texto.trim());return null;}
       return { text: b.texto.trim(), sources: [...new Set(resolved)] };
     }).filter(Boolean);
     if(bullets.length) adaptations.push({ id, bullets });
@@ -157,7 +159,7 @@ export function parseResumeAnswer(answer, jobId, profile, skills, job, fullDescr
     const status=hasMissing ? 'nao_demonstrado' : d.status;
     return { requirement:d.requisito.trim(), quote:d.trecho_vaga.trim(), priority:d.prioridade, status, evidence:evidence.filter(Boolean), note:d.observacao.trim()+(hasMissing?' | Radar: evidência não localizada no perfil atual; revise antes de considerar atendido.':'') };
   });
-  return {...result, adaptations, diagnostic, audit:[...warnings,...response.auditoria.map(s=>s.trim())], importWarnings:warnings, promptVersion:3};
+  return {...result,skills:contextualCompetencies(adaptations.map(a=>({id:a.id,adaptedBullets:a.bullets.map(b=>b.text)})),'',result.skills).map(c=>c.name), adaptations, diagnostic, audit:[...warnings,...response.auditoria.map(s=>s.trim())], importWarnings:warnings, promptVersion:3};
 }
 
 export function diagnosticScore(diagnostic) {
@@ -243,6 +245,36 @@ export function analyzeLocalJob(profile,job,skills=[]) {
   });
 }
 
+// Skill inventory is used for matching only. A resume must demonstrate skills
+// in the activity/project text itself; a declaration is not proof of application.
+export function descriptiveText(value,skills=[]){
+ const text=String(value??'').replace(/^\s*[-•]\s*/,'').trim();
+ if(!text)return false;
+ if(/^(?:competencias(?: relacionadas| cadastradas relacionadas a oportunidade| do perfil| tecnicas)?|habilidades|skills|ferramentas|tecnologias|conhecimentos)(?:\s*[:–-]|\s*$)/i.test(clean(text)))return false;
+ const parts=text.replace(/[.!]$/,'').split(/[,;|]+/).map(t=>clean(t)).filter(Boolean);
+ const known=new Set([...skills,...atsTerms.flat()].map(clean));
+ if(parts.length&&parts.every(p=>known.has(p)))return false;
+ return true;
+}
+export function contextualSummary(value,skills=[]){
+ return String(value??'').split(/\n+|(?<=[.!?])\s+(?=[A-ZÀ-Ú])/u).map(t=>t.trim()).filter(t=>descriptiveText(t,skills)).join(' ').replace(/\s+(?:Competências relacionadas|Competências cadastradas relacionadas à oportunidade|Competências do perfil|Competências técnicas)\s*:[^.!?]*(?:[.!?]|$)/gi,'').trim();
+}
+function supportedActivity(text,skills=[]){
+ return descriptiveText(text,skills)&&!/\b(nao possuo|nao tenho|nao demonstrad[oa]|nao confirmad[oa]|nao usar|nao declarar|revalidacao|precisam ser conciliados|sem experiencia)\b/.test(clean(text));
+}
+export function contextualCompetencies(experiences,projects,skills=[]){
+ const entries=(experiences??[]).flatMap(x=>bulletText(x).filter(t=>supportedActivity(t,skills)).map(text=>({id:x.id,title:x.title,company:x.company,text})));
+ entries.push(...lines(projects).filter(t=>supportedActivity(t,skills)).map(text=>({id:'__projects__',title:'Projetos e resultados',company:'',text})));
+ const results=[];
+ for(const skill of uniqueText(skills)){
+   const term=atsTerms.find(t=>t.some(v=>clean(v)===clean(skill)));
+   const aliases=term?[...term]:[skill];
+   const evidence=entries.filter(e=>aliasesIn(e.text,aliases));
+   if(evidence.length)results.push({name:skill,evidence});
+ }
+ return results;
+}
+
 export function localResume(profile, job, skills=[]) {
   const diagnostic=analyzeLocalJob(profile,job,skills);
   const terms=diagnostic.filter(d=>d.status==='atendido'||d.status==='parcial').map(d=>({aliases:atsTerms.find(t=>t[0]===d.requirement)?.slice(1)??[d.requirement],weight:(d.priority==='obrigatorio'?3:1)*(d.status==='atendido'?2:1)}));
@@ -253,20 +285,20 @@ export function localResume(profile, job, skills=[]) {
   const prioritized=uniqueText(chosen.length?chosen.slice(0,14):relevantSkills.slice(0,8).map(s=>s.skill));
   const selected=(profile.experiences??[]).map(x=>x.id);
   const adaptations=(profile.experiences??[]).map(x=>{
-    const activity=uniqueText([...lines(x.activities),...lines(x.description)].filter(t=>t.length>3&&!unsupported(t)));
-    const outcomes=uniqueText((x.evidence??[]).filter(t=>typeof t==='string'&&t.length>3&&!unsupported(t)));
+    const activity=uniqueText([...lines(x.activities),...lines(x.description)].filter(t=>t.length>3&&supportedActivity(t,skills)));
+    const outcomes=uniqueText((x.evidence??[]).filter(t=>typeof t==='string'&&t.length>3&&supportedActivity(t,skills)));
     const ranked=[...activity.map((text,i)=>({text,i,score:relevance(text)})),...outcomes.map((text,i)=>({text,i:activity.length+i,score:relevance(text)}))]
       .sort((a,b)=>b.score-a.score||a.i-b.i);
     const picked=[];
     for(const candidate of ranked){if(!picked.some(p=>similarBullet(p,candidate.text)))picked.push(candidate.text);if(picked.length===4)break;}
     return {id:x.id,bullets:picked.map(source=>({text:source.replace(/^[-•]\s*/,''),sources:[source]}))};
   });
-  const summaryBase=compact(profile.summary);
+  const summaryBase=compact(contextualSummary(profile.summary,skills));
   const sentences=summaryBase.split(/(?<=[.!?])\s+/u).filter(t=>!unsupported(t));
   const chosenSentences=sentences.map((text,i)=>({text,i,score:relevance(text)})).sort((a,b)=>b.score-a.score||a.i-b.i);
   const first=chosenSentences[0]?.text||compact(profile.role);
   const second=chosenSentences.find(s=>s.text!==first&&s.score>0&&first.length+s.text.length<520)?.text;
-  const summary=[first,second,chosen.length?'Competências relacionadas: '+chosen.slice(0,6).join(', ')+'.':''].filter(Boolean).join(' ');
+  const summary=[first,second].filter(Boolean).join(' ');
   const gaps=diagnostic.filter(d=>d.status==='nao_demonstrado');
   const partial=diagnostic.filter(d=>d.status==='parcial');
   const audit=[
@@ -277,8 +309,9 @@ export function localResume(profile, job, skills=[]) {
     ...(chosen.length?['Destaque no portfólio exemplos reais relacionados a '+chosen.slice(0,5).join(', ')+'.']:['Revise o perfil e a descrição: poucas competências coincidiram com a vaga.']),
     'Confira o resumo e as atividades selecionadas. Nenhum cargo, experiência ou resultado deve ser inventado.'
   ];
-  const projects=lines(profile.projects).filter(t=>!unsupported(t)).map((text,i)=>({text,i,score:relevance(text)})).filter(t=>t.score>0).sort((a,b)=>b.score-a.score||a.i-b.i).slice(0,3).map(t=>t.text).join('\n');
-  return {source:'local',summary,selected,skills:prioritized,adaptations,diagnostic,audit,projects,fullDescription:job.description??'',promptVersion:5};
+  const projects=lines(profile.projects).filter(t=>supportedActivity(t,skills)).map((text,i)=>({text,i,score:relevance(text)})).filter(t=>t.score>0).sort((a,b)=>b.score-a.score||a.i-b.i).slice(0,3).map(t=>t.text).join('\n');
+  const contextual=contextualCompetencies(adaptations.map(a=>({id:a.id,adaptedBullets:a.bullets.map(b=>b.text)})),projects,prioritized);
+  return {source:'local',summary,selected,skills:contextual.map(c=>c.name),adaptations,diagnostic,audit,projects,fullDescription:job.description??'',promptVersion:6};
 }
 
 
@@ -340,11 +373,14 @@ function similarBullet(a,b){
 export function auditResume(profile,job,selection,skills=[],rows=[]){
  const requirements=recognizedTerms(job);
  const diagnostic=new Map(analyzeLocalJob(profile,job,skills).map(d=>[d.requirement,d]));
- const rendered=rows.map(r=>r.text??'').join('\n')||[selection.summary,(selection.skills??[]).join(', '),...(selection.experiences??[]).flatMap(x=>[x.title,...bulletText(x)]),profile.formation,profile.certifications,profile.languages,selection.projects].filter(Boolean).join('\n');
+ const rendered=rows.map(r=>r.text??'').join('\n')||[selection.summary,...(selection.experiences??[]).flatMap(x=>[x.title,...bulletText(x)]),profile.formation,profile.certifications,profile.languages,selection.projects].filter(Boolean).join('\n');
  const normalized=atsNorm(rendered);
+ const contextualText=[...(selection.experiences??[]).flatMap(x=>bulletText(x)),...lines(selection.projects??profile.projects)].filter(t=>supportedActivity(t,skills));
  const keywords=requirements.map(t=>{
    const d=diagnostic.get(t.requirement);
-   const present=t.aliases.some(a=>termInNormalized(normalized,a));
+   const inContext=contextualText.some(text=>aliasesIn(text,t.aliases));
+   const formal=['Formação','Inglês','Português','Portfólio','Experiência profissional'].includes(t.requirement);
+   const present=formal?t.aliases.some(a=>termInNormalized(normalized,a)):inContext;
    const evidence=d?.evidence?.[0]?.text??'';
    const profileStatus=d?.status??'nao_demonstrado';
    return {name:t.requirement,priority:t.priority,present,profileStatus,evidence,quote:t.quote};
@@ -362,7 +398,7 @@ export function auditResume(profile,job,selection,skills=[],rows=[]){
  const underexplored=[];
  for(const x of profile.experiences??[]){
    const renderedForExperience=allBullets.filter(b=>b.id===x.id).map(b=>b.text);
-   const possible=uniqueText([...lines(x.activities),...lines(x.description),...(x.evidence??[]).map(String)]).filter(t=>t.length>24&&!/\b(nao possuo|nao tenho|nao usar|nao declarar|nao confirmad|revalidacao|precisam ser conciliados|sem experiencia)\b/.test(clean(t)));
+   const possible=uniqueText([...lines(x.activities),...lines(x.description),...(x.evidence??[]).map(String)]).filter(t=>t.length>24&&supportedActivity(t,skills)&&!/\b(nao possuo|nao tenho|nao usar|nao declarar|nao confirmad|revalidacao|precisam ser conciliados|sem experiencia)\b/.test(clean(t)));
    for(const text of possible){
      if(renderedForExperience.some(b=>similarBullet(b,text)))continue;
      const related=requirements.filter(t=>aliasesIn(text,t.aliases)).map(t=>t.requirement);
@@ -374,7 +410,7 @@ export function auditResume(profile,job,selection,skills=[],rows=[]){
   {label:'Nome e contato',passed:!!String(profile.name??'').trim()&&!!String(profile.email??'').trim()&&!!String(profile.phone??'').trim(),detail:'Preencha nome, e-mail e telefone no perfil.'},
   {label:'Resumo profissional',passed:!!String(selection.summary??'').trim(),detail:'Inclua um resumo profissional direcionado à vaga.'},
   {label:'Experiências com cargo, empresa e período',passed:!!selection.experiences?.length&&selection.experiences.every(x=>x.title&&x.company&&x.period),detail:'Revise os cargos, empresas e datas das experiências selecionadas.'},
-  {label:'Competências identificáveis',passed:!!selection.skills?.length,detail:'Inclua competências comprovadas e relacionadas à vaga.'},
+  {label:'Competências contextualizadas nas atividades',passed:contextualCompetencies(selection.experiences,selection.projects??profile.projects,skills).length>0,detail:'Descreva em quais atividades ou projetos cada competência foi aplicada, sem inventar relações.'},
   {label:'Atividades legíveis e objetivas',passed:!allBullets.some(x=>x.text.length>350),detail:'Há atividades longas (mais de 350 caracteres); considere separá-las sem mudar os fatos.'},
   {label:'Sem atividades repetidas',passed:!duplicates.length,detail:'Foram identificadas atividades iguais ou muito parecidas; confira antes de remover.'}
  ];
