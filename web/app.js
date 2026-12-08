@@ -2,7 +2,7 @@ import { initialData, levels, models, stages } from './data.js';
 import { createPdf } from './pdf.js';
 import { validateResumePdf } from './pdf-validation.js';
 import { recoverWorkspace } from './legacy.js';
-import { buildResumePrompt, defaultResumePrompt, parseResumeAnswer, resumeAnswerLimit, resumeInstructionsLimit, diagnosticScore, analyzeLocalJob, localResume, rolesFromProfile, marketIntelligence, auditResume } from './resume-prompt.js';
+import { buildResumePrompt, defaultResumePrompt, parseResumeAnswer, resumeAnswerLimit, resumeInstructionsLimit, diagnosticScore, analyzeLocalJob, localResume, rolesFromProfile, marketIntelligence, auditResume, contextualCompetencies, contextualSummary, descriptiveText } from './resume-prompt.js';
 
 const content = document.querySelector('main');
 const navigation = document.querySelector('#main-nav');
@@ -459,15 +459,20 @@ function resumeSelection(job) {
   const profile = data.profile;
   const reviewed = data.resumes[job.id];
   const saved = reviewed ?? automaticDraftFor(job);
+  const candidates=professionalSkills();
+  const experiences=(saved?.experienceSnapshot??profile.experiences.filter(item=>!saved||(saved.selected??[]).includes(item.id))).map(item=>{
+    const adapted=saved?.adaptations?.find(a=>a.id===item.id);
+    const bullets=adapted?adapted.bullets.map(b=>b.text):experienceBullets(item);
+    return {...item,adaptedBullets:bullets.filter(t=>descriptiveText(t,candidates))};
+  });
+  const projects=lineList(saved?.projects??profile.projects).filter(t=>descriptiveText(t,candidates)).join('\n');
+  const contextual=contextualCompetencies(experiences,projects,[...new Set([...candidates,...(saved?.skills??[])])]);
   return {
-    ...saved,
-    autoPrepared: !reviewed && !!saved,
-    summary: saved?.summary ?? profile.summary,
-    experiences: (saved?.experienceSnapshot ?? profile.experiences.filter(item => !saved || (saved.selected??[]).includes(item.id))).map(item => {
-      const adapted = saved?.adaptations?.find(a => a.id === item.id);
-      return adapted ? {...item, adaptedBullets: adapted.bullets.map(b => b.text)} : item;
-    }),
-    skills: saved?.skills ?? [...new Set([...matchedSkills(job), ...commaList(profile.skills)])]
+    ...saved,autoPrepared:!reviewed&&!!saved,
+    summary:contextualSummary(saved?.summary??profile.summary,candidates),
+    experiences,projects,
+    skills:contextual.map(c=>c.name),
+    contextual
   };
 }
 
@@ -476,7 +481,6 @@ function resumeBlocks(selection) {
   return [
     ['Resumo profissional', selection.summary],
     ['Formação', profile.formation],
-    ['Competências', selection.skills.join(', ')],
     ['Projetos e resultados', selection.projects ?? profile.projects],
     ['Certificações', profile.certifications],
     ['Idiomas', profile.languages]
@@ -657,7 +661,8 @@ function resume(job) {
     <section class="panel resume-controls"><h2>Conteúdo selecionado</h2><p class="hint">Revise as evidências utilizadas para esta vaga.</p><hr class="rule">
       <h3>Experiências</h3>
       ${selection.experiences.length ? list(selection.experiences.map(item => item.title), 'checklist') : '<p class="hint">Nenhuma experiência selecionada.</p>'}
-      <h3 class="skills-title">Competências priorizadas</h3><div class="tags">${selection.skills.map(tag).join('') || '<p class="hint">Nenhuma competência selecionada.</p>'}</div><hr class="rule">
+      <h3 class="skills-title">Competências demonstradas nas experiências</h3><p class="hint">Esta conferência não é uma seção do currículo. Os termos aparecem apenas nas atividades e projetos que sustentam seu uso.</p>
+      ${selection.contextual?.length?selection.contextual.map(c=>`<details><summary>${escape(c.name)}</summary>${c.evidence.map(e=>`<div class="audit-evidence"><strong>${escape([e.title,e.company].filter(Boolean).join(' · '))}</strong><p>${escape(e.text)}</p></div>`).join('')}</details>`).join(''):'<p class="hint">Nenhuma competência contextualizada identificada. Detalhe as atividades reais no perfil ou revise o currículo.</p>'}<hr class="rule">
       ${diagnosticPanel(selection)}
       ${versionHistory(selection)}
       <h3>Verificação do PDF para ATS</h3>
@@ -713,7 +718,7 @@ function versionHistory(selection) {
     <summary>Versão ${escape(v.version)} · ${v.savedAt ? escape(new Date(v.savedAt).toLocaleString('pt-BR')) : 'anterior'}</summary>
     <p>${escape(v.summary)}</p>
     ${(v.experienceSnapshot ?? []).map(item=>`<p><strong>${escape(item.title)} · ${escape(item.company)}</strong></p>${list(v.adaptations?.find(a=>a.id===item.id)?.bullets.map(b=>b.text) ?? experienceBullets(item))}`).join('')}
-    <p class="hint">${escape((v.skills ?? []).join(', '))}</p></details>`).join('')}</section>`;
+    </details>`).join('')}</section>`;
 }
 
 function pdfReportText(report) {
@@ -1301,7 +1306,7 @@ function editResume(id) {
   const selectedIds = new Set(suggestion?.selected ?? existing.experiences.map(item => item.id));
   const choices = data.profile.experiences.map(item => `<label><input type="checkbox" name="experience" value="${escape(item.id)}" ${selectedIds.has(item.id) ? 'checked' : ''}>${escape(item.title + ' · ' + item.company)}</label>`).join('');
   const imported = suggestion?.source === 'chatgpt';
-  const adaptations = selection.adaptations ?? [];
+  const adaptations = selection.adaptations?.length ? selection.adaptations : existing.experiences.map(x=>({id:x.id,bullets:experienceBullets(x).map(text=>({text,sources:[text]}))}));
   const compare = adaptations.map((a,i)=>{
     const xp=byId(data.profile.experiences,a.id);
     if (!xp) return '';
@@ -1311,7 +1316,7 @@ function editResume(id) {
   openDialog(title, `<div class="fields">
     ${input('Resumo profissional', 'summary', selection.summary, { type: 'textarea' })}
     <div><h3>Experiências</h3><div class="choices">${choices || '<p class="hint">Cadastre experiências no seu perfil.</p>'}</div></div>
-    ${input('Competências', 'skills', selection.skills.join(', '), { placeholder: 'Separe por vírgula' })}
+    <p class="hint">Descreva as competências nas atividades da experiência correspondente, com ação, contexto e resultado quando comprovado. Não use listas de ferramentas soltas.</p>
     ${selection.importWarnings?.length ? `<section><h3>Fontes que precisam de revisão</h3><p class="hint">As atividades sem fonte válida não foram aplicadas. Quando uma experiência fica sem atividades adaptadas, seu conteúdo original é preservado. Confira os pontos abaixo antes de salvar.</p>${list(selection.importWarnings)}</section>` : ''}
     ${diagnosticPanel(selection)}${compare}
     ${(adaptations.length || selection.importWarnings?.length) ? '<label><input type="checkbox" name="confirmFacts" required> Revisei as atividades e confirmo que refletem minhas experiências reais.</label>' : ''}
@@ -1325,13 +1330,17 @@ function editResume(id) {
       const edited = fields['adaptation_'+i] ?? original;
       if (edited === original) return a;
       return {...a, bullets:lineList(edited).map(text=>({text,sources:[...new Set(a.bullets.flatMap(b=>b.sources))],manuallyEdited:true}))};
-    }).filter(a=>selected.includes(a.id) && a.bullets.length);
-    data.resumes[id] = { summary: fields.summary, selected,
-      skills: commaList(fields.skills), version: (previous?.version ?? 0) + 1,
+    }).filter(a=>selected.includes(a.id)).map(a=>({...a,bullets:a.bullets.filter(b=>descriptiveText(b.text,professionalSkills()))}));
+    const profileSkillsList=professionalSkills();
+    const revisedExperiences=data.profile.experiences.filter(x=>selected.includes(x.id)).map(x=>({...x,adaptedBullets:(reviewed.find(a=>a.id===x.id)?.bullets.map(b=>b.text)??experienceBullets(x)).filter(t=>descriptiveText(t,profileSkillsList))}));
+    const projects=lineList(selection.projects??existing.projects??'').filter(t=>descriptiveText(t,profileSkillsList)).join('\n');
+    const contextual=contextualCompetencies(revisedExperiences,projects,profileSkillsList);
+    data.resumes[id] = { summary: contextualSummary(fields.summary,profileSkillsList), selected,
+      skills: contextual.map(c=>c.name), version: (previous?.version ?? 0) + 1,
       savedAt: Date.now(), history, adaptations: reviewed,
       diagnostic: selection.diagnostic ?? [], audit: selection.audit ?? [],
       fullDescription: selection.fullDescription ?? existing.fullDescription ?? '',
-      promptVersion: selection.promptVersion, source:selection.source, projects:selection.projects,
+      promptVersion: selection.promptVersion, source:selection.source, projects,
       experienceSnapshot: data.profile.experiences.filter(item=>selected.includes(item.id)) };
     resumeSuggestions.delete(id);
     if (imported) resumeAnswerDrafts.delete(id);
